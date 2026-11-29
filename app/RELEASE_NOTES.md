@@ -1,21 +1,21 @@
-The new parts need xtune 1.7.0 on the server (`xtune self-update`); with an older server they stay hidden.
+**Tuning from the phone**
+- A tune now works like the CLI: it screens every config, measures speed only for the ones that answer, and skips the rest of a family once a sample of it fails. The progress line is a real count and a time estimate.
+- Clean Cloudflare addresses are scanned from the phone, which is the network that matters, and the CDN and Worker are measured through the best few.
+- Results are a leaderboard by family, with the same works / throttled / flaky / blocked badges as Check. Switches choose what to deploy, and the page says what that replaces, keeps and adds. Users and links stay.
+- When nothing answers, the page says the IP looks blocked and offers a CDN or Worker, or moving the server.
+- Another phone on the same server can measure the tune that is already open. The page lists who has measured and how long the test stays up.
+- The screen stays on while a tune runs, and a notification says when it is ready to deploy. The measured report is kept if the app is closed. On Linux and Windows the VPN pauses for the tune and comes back after.
+- After Check, when one or two configs are blocked here and others work, those can get new settings without a full tune.
 
-**New**
-- **My configs, in Check.** On an xtune subscription, Check shows your configs as the server gives them to you: put
-  the ones you like first, hide the ones you do not want, and choose whether your own results on each network
-  order them there. Your choices are kept on the server, for all your devices. Whatever your admin set is shown
-  and cannot be changed.
-- **Tune my configs, in Check.** When your admin allows it, the app tries variants of your configs from where you
-  are (TLS fingerprint, fragmentation ranges, XHTTP mode, with your own account) and the server keeps the best
-  settings of each for you. It takes a minute or two and can run once every 10 minutes.
-- **A user's tuning, in Manage.** Users → a user → Tuning: turn configs off for that user (the server refuses them
-  there too), pin configs first, set a config's client settings, choose a preset, let the user tune their own
-  configs, and choose what they may change themselves.
+**First connection**
+- From a fresh install, add a server over SSH (xtune already installed on it), tune it from this network, and connect. The app creates a user if the server has none and imports that subscription.
 
-**Smaller**
-- **About 6 MB smaller to download, and about 45 MB less space on Android.** The app now carries the IP lists of
-  only the countries its own rules use (Iran, China, Russia). A routing rule for another country asks once to
-  download the full list (24 MB) in Routing rules; until then that rule is skipped, and the connection works as
-  before. The fonts and the app's code are smaller too.
+**Your own configs**
+- On an xtune subscription, Check shows your configs as the server gives them to you: put the ones you like first, hide the ones you do not want, and choose whether your own results on each network order them there. Your choices are kept on the server, for all your devices. Whatever your admin set is shown and cannot be changed.
+- When your admin allows it, the app tries variants of your configs from where you are and the server keeps the best settings of each for you.
+- Users → a user → Tuning: turn configs off for that user, pin configs first, set a config's client settings, choose a preset, let the user tune their own configs, and choose what they may change themselves.
 
-Updating: install over 1.7.0-rc, 1.6.1 or earlier; your subscriptions, settings and servers stay.
+**macOS**
+- The app is built for Mac (Apple silicon and Intel) as well as Android, Linux and Windows. Proxy mode sets the system proxy. Whole-device mode is not available on macOS yet.
+
+Updating: install over the previous version; your subscriptions, settings and servers stay.

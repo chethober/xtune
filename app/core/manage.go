@@ -394,6 +394,11 @@ func ServerOverview(c ServerConn) (*Overview, error) {
 
 // xtune runs the server's xtune with args (as root) and returns its output.
 func xtune(c ServerConn, args ...string) (string, error) {
+	return xtuneIn(c, "", args...)
+}
+
+// xtuneIn is xtune with stdin, for a report the server reads from it.
+func xtuneIn(c ServerConn, stdin string, args ...string) (string, error) {
 	r, err := server(c)
 	if err != nil {
 		return "", err
@@ -402,7 +407,7 @@ func xtune(c ServerConn, args ...string) (string, error) {
 	for i, a := range args {
 		q[i] = remote.Quote(a)
 	}
-	out, _, err := r.Transport.Exec("xtune "+strings.Join(q, " "), "", true)
+	out, _, err := r.Transport.Exec("xtune "+strings.Join(q, " "), stdin, true)
 	return out, err
 }
 

@@ -1,4 +1,4 @@
-//go:build android || (!linux && !windows)
+//go:build android || (!linux && !windows && !darwin)
 
 package core
 

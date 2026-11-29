@@ -1,8 +1,8 @@
 name: release
 
 # Push a tag like v1.5.0, or run this by hand with a version, to release the CLI and the app
-# together: one release with the CLI's binaries (goreleaser) and the app's Android, Linux and
-# Windows builds. Its notes are the version's section of cli/CHANGELOG.md and app/RELEASE_NOTES.md.
+# together: one release with the CLI's binaries (goreleaser) and the app's Android, Linux,
+# Windows and macOS builds. Its notes are the version's section of cli/CHANGELOG.md and app/RELEASE_NOTES.md.
 on:
   push:
     tags: ["v*"]
@@ -192,10 +192,89 @@ jobs:
           name: windows
           path: app/dist/
 
+  macos:
+    needs: cli
+    runs-on: macos-latest # Apple silicon
+    env:
+      VERSION: ${{ needs.cli.outputs.version }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cli.outputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/core/go.mod
+          cache-dependency-path: app/core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: build
+        run: |
+          (cd app && flutter pub get)
+          scripts/build-desktop.sh macos "$VERSION"
+          mkdir -p dist/symbols
+          cp app/build/symbols/* dist/symbols/
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) arch=amd64 ;;
+            aarch64 | arm64) arch=arm64 ;;
+          esac
+          mkdir -p dist
+          stage=$(mktemp -d)
+          mkdir -p "$stage/xtune.app"
+          cp -R app/build/macos/Build/Products/Release/xtune.app/Contents "$stage/xtune.app/"
+          tar -C "$stage" -czf "dist/xtune-$VERSION-macos-$arch.tar.gz" xtune.app
+          rm -rf "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: app/dist/
+
+  macos-intel:
+    needs: cli
+    runs-on: macos-15-intel # Intel; macos-13 was retired in December 2025. This label lasts until August 2027.
+    env:
+      VERSION: ${{ needs.cli.outputs.version }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.cli.outputs.version }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/core/go.mod
+          cache-dependency-path: app/core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - name: build
+        run: |
+          (cd app && flutter pub get)
+          scripts/build-desktop.sh macos "$VERSION"
+          mkdir -p dist/symbols
+          cp app/build/symbols/* dist/symbols/
+          mkdir -p dist
+          stage=$(mktemp -d)
+          mkdir -p "$stage/xtune.app"
+          cp -R app/build/macos/Build/Products/Release/xtune.app/Contents "$stage/xtune.app/"
+          tar -C "$stage" -czf "dist/xtune-$VERSION-macos-amd64.tar.gz" xtune.app
+          rm -rf "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-intel
+          path: app/dist/
+
   # Adds the app's builds to the release goreleaser made. The app's updater reads SHA256SUMS; the
   # CLI's reads goreleaser's checksums.txt.
   app:
-    needs: [cli, android, linux, windows]
+    needs: [cli, android, linux, windows, macos, macos-intel]
     runs-on: ubuntu-latest
     permissions:
       contents: write

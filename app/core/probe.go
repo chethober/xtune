@@ -36,6 +36,7 @@ type Result struct {
 	N      int     `json:"n"`
 	Warm   int     `json:"warmMs"`
 	Down   float64 `json:"downMbps"`
+	Up     float64 `json:"upMbps,omitempty"`
 	Early  float64 `json:"earlyMbps"`
 	Late   float64 `json:"lateMbps"`
 	Detail string  `json:"detail,omitempty"`
@@ -359,6 +360,61 @@ func throughput(ctx context.Context, tr http.RoundTripper, u string, d time.Dura
 }
 
 func round2(f float64) float64 { return float64(int64(f*100+0.5)) / 100 }
+
+var upPayload = bytes.Repeat([]byte("xtune-upload-"), 1<<18)
+
+// addThroughput fills in download and upload on a config that already answered the screen.
+func addThroughput(ctx context.Context, p *Profile, c protocols.ClientEntry, seconds int, r Result) Result {
+	if r.Ok == 0 || seconds <= 0 || reachOnly(c) || ctx.Err() != nil {
+		if r.State == "" || r.State == "testing" {
+			r.State = judge(r)
+		}
+		return r
+	}
+	tr, closeFn, err := transportFor(p, c, 10*time.Second)
+	if err != nil {
+		r.State = judge(r)
+		return r
+	}
+	defer closeFn()
+	r.Down, r.Early, r.Late = throughput(ctx, tr, SpeedURL, time.Duration(seconds)*time.Second)
+	r.Up = uploadMbps(ctx, tr, time.Duration(seconds)*time.Second)
+	r.State = judge(r)
+	return r
+}
+
+func uploadMbps(ctx context.Context, tr http.RoundTripper, d time.Duration) float64 {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	body := &countRead{r: bytes.NewReader(upPayload)}
+	req, _ := http.NewRequestWithContext(ctx, "POST", "https://speed.cloudflare.com/__up", body)
+	req.ContentLength = int64(len(upPayload))
+	t0 := time.Now()
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	el := time.Since(t0).Seconds()
+	if err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return 0
+		}
+	}
+	if body.n < 64<<10 || el <= 0 {
+		return 0
+	}
+	return round2(float64(body.n) * 8 / el / 1e6)
+}
+
+type countRead struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countRead) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
 
 // transportFor is an HTTP transport through config c alone.
 func transportFor(p *Profile, c protocols.ClientEntry, timeout time.Duration) (http.RoundTripper, func(), error) {

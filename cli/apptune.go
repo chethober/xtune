@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chethober/xtune/pkg/protocols"
@@ -41,11 +43,15 @@ func prepareTune(c connFlags, o TuneOpts, set map[string]bool) error {
 		return err
 	}
 	defer r.Close()
-	old, err := requireState(r)
+	old, err := state.Load(r)
 	if err != nil {
 		return err
 	}
-	r.Conn.Host = old.Host // the address clients reach, not this machine's host name
+	if old != nil {
+		r.Conn.Host = old.Host // the address clients reach, not this machine's host name
+	} else if o.Address != "" {
+		r.Conn.Host = o.Address // first tune: nothing is deployed yet, the app says where clients dial
+	}
 	o.inherit(old, set)
 	o.Prepare, o.KeepTest = true, true
 	o.CleanIPs = 0 // edge IPs are chosen from the measuring network, which is the app's
@@ -91,8 +97,20 @@ func PrepareProfile(r *remote.Server, res *TuneResult, o TuneOpts) (*TestProfile
 	if err := r.Upload(pendingFile, b, "600"); err != nil {
 		return nil, err
 	}
-	return testProfile(p.ID, now.Add(testLifetime).Unix(), res.State, res.User, res.All), nil
+	tp := testProfile(p.ID, now.Add(testLifetime).Unix(), res.State, res.User, res.All)
+	raw, _ := json.Marshal(tp)
+	if err := r.Upload(profileFile, raw, "600"); err != nil {
+		return nil, err
+	}
+	return tp, nil
 }
+
+// profileFile is the prepared tune as the app measures it, so another phone can join without
+// starting the test again.
+const profileFile = remote.Dir + "/test-profile.json"
+
+// reportsFile is every network's report of the tune waiting on the server, until it is deployed.
+const reportsFile = remote.Dir + "/tune-reports.json"
 
 // testProfile is the variants as configs for user u (the test user), each keyed by its label.
 func testProfile(id string, expires int64, st *state.State, u state.User, vs []*Variant) *TestProfile {
@@ -116,6 +134,96 @@ func testProfile(id string, expires int64, st *state.State, u state.User, vs []*
 	return tp
 }
 
+// attachTune prints the tune already waiting on this server, for another phone on another network.
+func attachTune() error {
+	r, err := remote.OpenLocal()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	p, err := loadPending(r)
+	if err != nil {
+		return err
+	}
+	if time.Since(time.Unix(p.Created, 0)) > testLifetime {
+		return errors.New("the test on the server expired (it runs for two hours): start a new tune")
+	}
+	out, err := r.Root("cat " + profileFile + " 2>/dev/null || true")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) == "" {
+		return errors.New("the tune waiting on the server has no profile the app can measure: start it again")
+	}
+	fmt.Println(strings.TrimSpace(out))
+	return nil
+}
+
+// saveTuneReport stores one network's measurements of the waiting tune. The deploy reads them all.
+func saveTuneReport() error {
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	var rep NetReport
+	if err := json.Unmarshal(raw, &rep); err != nil || rep.ID == "" {
+		return errors.New("the report is not a tune report")
+	}
+	r, err := remote.OpenLocal()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	have := loadSavedReports(r)
+	var keep []*NetReport
+	for _, old := range have {
+		if old.ID == rep.ID && old.Network == rep.Network && old.ASN == rep.ASN {
+			continue
+		}
+		keep = append(keep, old)
+	}
+	keep = append(keep, &rep)
+	b, _ := json.Marshal(keep)
+	return r.Upload(reportsFile, b, "600")
+}
+
+// waitingTune prints the tune waiting to be deployed, and which networks have measured it.
+func waitingTune() error {
+	r, err := remote.OpenLocal()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	out := map[string]any{"id": ""}
+	p, err := loadPending(r)
+	if err == nil && time.Since(time.Unix(p.Created, 0)) <= testLifetime {
+		var nets []map[string]string
+		for _, rep := range loadSavedReports(r) {
+			if rep.ID != p.ID {
+				continue
+			}
+			nets = append(nets, map[string]string{"name": rep.Network, "asn": rep.ASN})
+		}
+		out = map[string]any{"id": p.ID, "expires": time.Unix(p.Created, 0).Add(testLifetime).Unix(), "networks": nets}
+	}
+	b, _ := json.Marshal(out)
+	fmt.Println(string(b))
+	return nil
+}
+
+// loadSavedReports reads the reports phones have sent for the tune that is waiting.
+func loadSavedReports(r *remote.Server) []*NetReport {
+	out, err := r.Root("cat " + reportsFile + " 2>/dev/null || true")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return nil
+	}
+	var reps []*NetReport
+	if json.Unmarshal([]byte(out), &reps) != nil {
+		return nil
+	}
+	return reps
+}
+
 // discardTest stops a prepared or shared test on this server and forgets it.
 func discardTest() error {
 	r, err := remote.OpenLocal()
@@ -123,7 +231,7 @@ func discardTest() error {
 		return err
 	}
 	defer r.Close()
-	if _, err := r.Root("rm -f " + remote.Quote(pendingFile)); err != nil {
+	if _, err := r.Root("rm -f " + remote.Quote(pendingFile) + " " + remote.Quote(profileFile) + " " + remote.Quote(reportsFile)); err != nil {
 		return err
 	}
 	_, err = r.Helper("stop-test")

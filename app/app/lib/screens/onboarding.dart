@@ -6,6 +6,7 @@ import '../main.dart';
 import '../ui/glass.dart';
 import '../ui/i18n.dart';
 import 'add_sub.dart';
+import 'manage.dart';
 import 'tools.dart';
 
 /// The first run: what xtune is, a subscription (pasted or scanned), the VPN permission, done.
@@ -117,6 +118,10 @@ class _OnboardingState extends State<Onboarding> {
       _hero(Icons.shield_rounded, T.s('obWelcome'), T.s('obWelcomeBody')),
       const SizedBox(height: Space.xl),
       _wide(T.s('obStart'), () => setState(() => step = 1)),
+      _wide(T.s('obServer'), () async {
+        final ok = await startFirstTune(context);
+        if (ok && mounted) setState(() => step = 2);
+      }, icon: Icons.dns_rounded, primary: false),
       _wide(T.s('backupRestore'), () => importBackup(context), icon: Icons.restore_rounded, primary: false),
     ],
   );

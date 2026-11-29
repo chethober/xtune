@@ -464,13 +464,26 @@ var handlers = map[string]handler{
 	},
 	"manage.tune.deploy": func(a []byte) (any, error) {
 		in, err := decode[struct {
-			ID string `json:"id"`
-			N  int    `json:"n"`
+			ID     string     `json:"id"`
+			N      int        `json:"n"`
+			Keep   []string   `json:"keep"`
+			Server ServerConn `json:"server"`
 		}](a)
 		if err != nil {
 			return nil, err
 		}
-		return DeployTune(in.ID, in.N)
+		return DeployTune(in.ID, in.N, in.Keep, in.Server)
+	},
+	"manage.tune.waiting": func(a []byte) (any, error) {
+		c, err := decode[ServerConn](a)
+		if err != nil {
+			return nil, err
+		}
+		w, err := WaitingTune(c)
+		if err != nil {
+			return tuneWait{}, nil
+		}
+		return w, nil
 	},
 	"manage.tune.cancel": func(a []byte) (any, error) {
 		in, err := decode[struct {

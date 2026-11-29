@@ -58,6 +58,9 @@ func TestPreparedTuneDeploysFromTheAppReport(t *testing.T) {
 	if _, err := DeployPending(r, nil, 1, io.Discard); err == nil {
 		t.Error("a prepared tune has no measurements of its own: it needs the app's report")
 	}
+	if !strings.Contains(fs.files[profileFile], tp.ID) {
+		t.Error("the prepared profile is kept so another phone can join the tune")
+	}
 	rep := &NetReport{ID: tp.ID, Network: "mci", ASN: "197207", Results: []CheckResult{
 		{ID: "r-tcp", Label: "r-tcp:443", Ok: 5, N: 5, Score: 40},
 		{ID: "hy2", Label: "hy2:8443", Ok: 0, N: 5},
@@ -80,6 +83,47 @@ func TestPreparedTuneDeploysFromTheAppReport(t *testing.T) {
 	}
 	if _, ok := fs.files[pendingFile]; ok {
 		t.Error("pending tune not removed after deploying")
+	}
+}
+
+func TestDeployKeepsTheLabelsTheAppChose(t *testing.T) {
+	fs := newFake()
+	r := &remote.Server{Transport: fs, Conn: remote.Conn{Host: "203.0.113.7"}}
+	st := testState()
+	tu := state.NewUser("tune")
+	e1 := state.Entry{ID: "r-tcp", Kind: "reality-tcp", Port: 443, SNI: "a.com"}
+	e2 := state.Entry{ID: "ssh", Kind: "ssh", Port: 2222}
+	vs := []*Variant{
+		{Entry: e1, K: state.Knobs{FP: "chrome", Frag: "none"}, Label: "r-tcp:443"},
+		{Entry: e2, K: state.Knobs{}, Label: "ssh:2222"},
+	}
+	tp, err := PrepareProfile(r, &TuneResult{State: st, User: tu, All: vs}, TuneOpts{Network: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &NetReport{ID: tp.ID, Network: "mci", ASN: "197207", Keep: []string{"ssh:2222"}, Results: []CheckResult{
+		{ID: "r-tcp", Label: "r-tcp:443", Ok: 5, N: 5, Score: 40},
+		{ID: "ssh", Label: "ssh:2222", Ok: 4, N: 5, Score: 5},
+	}}
+	got, err := DeployPending(r, []*NetReport{rep}, 3, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Entries) != 1 || got.Entries[0].ID != "ssh" {
+		t.Fatalf("the app's choice is what is deployed, not the higher score: %+v", got.Entries)
+	}
+}
+
+func TestFamilySampleSkipsTheRest(t *testing.T) {
+	if sampleSize(2) != 2 || sampleSize(8) != 2 {
+		t.Fatal(sampleSize(2), sampleSize(8))
+	}
+	blocked := []*Variant{{Ok: 0}, {Ok: 0}}
+	if !sampleFailed(blocked) {
+		t.Fatal("a sample that never answered fails")
+	}
+	if sampleFailed([]*Variant{{Ok: 1}, {Ok: 0}}) {
+		t.Fatal("one answer keeps the rest of the sweep")
 	}
 }
 

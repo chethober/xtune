@@ -43,7 +43,7 @@ More in [cli/README.md](cli/README.md).
 ## Install the app
 
 Download the file for your device from [Releases](https://github.com/chethober/xtune/releases): an
-`android-…apk`, `linux-x64.tar.gz` or `windows-x64.zip`. More in [app/README.md](app/README.md).
+`android-…apk`, `linux-x64.tar.gz`, `windows-x64.zip` or `macos-arm64.tar.gz` / `macos-amd64.tar.gz`. More in [app/README.md](app/README.md).
 
 ## Releasing
 

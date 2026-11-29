@@ -528,13 +528,13 @@ class _Action extends StatelessWidget {
   );
 }
 
-Future<void> addServerDialog(BuildContext context) async {
+Future<ServerEntry?> addServerDialog(BuildContext context) async {
   final s = AppScope.of(context);
   final name = TextEditingController(), host = TextEditingController(), port = TextEditingController(text: '22');
   final user = TextEditingController(text: 'root'), pass = TextEditingController(), key = TextEditingController();
   String? err;
   var busy = false;
-  await showXSheet<void>(
+  return showXSheet<ServerEntry?>(
     context,
     title: T.s('addServer'),
     builder: (ctx, setState) => Column(
@@ -613,13 +613,12 @@ Future<void> addServerDialog(BuildContext context) async {
                           user: user.text.trim().isEmpty ? 'root' : user.text.trim(),
                         );
                         final r = await s.addServer(e, password: pass.text, key: key.text.trim());
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        if ((r['version'] as String?)?.isEmpty ?? true) {
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('xtune is not installed on this server: deploy it from xtune on a computer first')),
-                            );
-                          }
+                        final installed = ((r['version'] as String?) ?? '').isNotEmpty;
+                        if (ctx.mounted) Navigator.pop(ctx, installed ? e : null);
+                        if (!installed && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('xtune is not installed on this server: deploy it from xtune on a computer first')),
+                          );
                         }
                       } catch (e) {
                         setState(() => err = e.toString());
@@ -634,6 +633,22 @@ Future<void> addServerDialog(BuildContext context) async {
       ],
     ),
   );
+}
+
+/// Add a server that already runs xtune, tune it from this network, and hand back whether a
+/// subscription was imported (the first connection).
+Future<bool> startFirstTune(BuildContext context) async {
+  final e = await addServerDialog(context);
+  if (e == null || !context.mounted) return false;
+  final s = AppScope.of(context);
+  var overview = <String, dynamic>{};
+  try {
+    final o = await s.manage('manage.overview', e);
+    if (o is Map) overview = Map<String, dynamic>.from(o);
+  } catch (_) {}
+  if (!context.mounted) return false;
+  final done = await pushPage<bool>(context, AppScope(state: s, child: TunePage(server: e, overview: overview, firstRun: true)));
+  return done == true;
 }
 
 // ---------------------------------------------------------------- users

@@ -3,7 +3,19 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.0] - 2026-11-29
+
+Includes everything in 1.7.0: per-user tuning, search-based tunes, the route matrix, bridge relays, and tune memory.
+
+### Added
+- `xtune tune` shows a live leaderboard on a terminal, and `xtune tune --json` prints one progress event per line (the human log stays on stderr).
+- A server with nothing deployed yet can be tuned: `--address` is its public address. The test profile stays on the server so another machine on another network can join with `xtune tune --attach` while the test is up, and deploy uses every network's report.
+- Deploy can keep the exact configs a report names (`Keep` labels), instead of only a count.
+
+### Changed
+- `xtune tune` defaults to smart depth. `xtune migrate` stays deep.
+- Pressing Enter at "keep N" keeps 3 configs. The same default is used when there is no prompt.
+- A config family that does not answer on its first samples is not swept any further.
 
 ## [1.7.0] - 2026-11-23
 

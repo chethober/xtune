@@ -28,6 +28,9 @@ import (
 
 var version = "dev"
 
+// tuneJSON sends the human deploy summary to stderr, so --json keeps stdout for events.
+var tuneJSON bool
+
 const usage = `xtune - Xray tuner and manager
 
 On your computer (client):
@@ -44,6 +47,8 @@ On your computer (client):
                   --clean-ips N            measure the CDN and Worker configs through the N best Cloudflare edge
                                            IPs from here too (default 3, 0 = off)
                   --share FILE             keep the test running 2 hours and write FILE for testers elsewhere
+                  --json                   progress as JSON events on stdout (the log goes to stderr)
+                  --address A              public address, when nothing is deployed yet (the app sends this)
                   --relays all|none|NAME,..  also tune every route through the deployment's relays, in parallel
                                            (--relay-key, --relay-password-env reach them; default all)
                   --grid                   only the fixed grid of client settings (default: search: samples of
@@ -398,7 +403,7 @@ func cmdTune(args []string) error {
 	fs := flag.NewFlagSet("tune", flag.ExitOnError)
 	c := addConnFlags(fs)
 	o := TuneOpts{}
-	fs.StringVar(&o.Depth, "depth", "deep", "smart | deep")
+	fs.StringVar(&o.Depth, "depth", "smart", "smart | deep")
 	fs.IntVar(&o.Probes, "probes", 5, "screening requests per variant")
 	fs.IntVar(&o.Parallel, "parallel", 6, "parallel screening")
 	fs.IntVar(&o.Top, "top", 30, "max variants benchmarked")
@@ -426,9 +431,23 @@ func cmdTune(args []string) error {
 	share := fs.String("share", "", "keep the test running and write this bundle for testers on other networks")
 	prepare := fs.Bool("prepare", false, "on the server: start the test matrix and print it for the xtune app to measure (then xtune deploy REPORT)")
 	discard := fs.Bool("discard", false, "on the server: stop a prepared or shared test and forget it")
+	attach := fs.Bool("attach", false, "on the server: print the tune already waiting, so another phone can measure it")
+	saveReport := fs.Bool("save-report", false, "on the server: store one network's report of the waiting tune, from stdin")
+	waiting := fs.Bool("waiting", false, "on the server: print the tune waiting to be deployed, as JSON")
+	asJSON := fs.Bool("json", false, "print progress as JSON events on stdout; the log goes to stderr")
+	fs.StringVar(&o.Address, "address", "", "public address clients dial, when nothing is deployed yet")
 	parse(fs, args)
 	if *discard {
 		return discardTest()
+	}
+	if *attach {
+		return attachTune()
+	}
+	if *saveReport {
+		return saveTuneReport()
+	}
+	if *waiting {
+		return waitingTune()
 	}
 	if *prepare {
 		if o.Protocols, err = parseProtocols(*protocols); err != nil {
@@ -471,6 +490,22 @@ func cmdTune(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *asJSON {
+		tuneJSON = true
+		enc := json.NewEncoder(os.Stdout)
+		var mu sync.Mutex
+		o.Quiet = true
+		o.Log = func(s string) { fmt.Fprintln(os.Stderr, s) }
+		o.Emit = func(e TuneEvent) {
+			mu.Lock()
+			enc.Encode(e)
+			mu.Unlock()
+		}
+	} else if term.IsTerminal(int(os.Stdout.Fd())) {
+		b := newLiveBoard(os.Stdout)
+		o.Quiet = true
+		o.Emit = b.add
+	}
 	var res *TuneResult
 	if err := guarded(r, func() error { var e error; res, e = Tune(r, o); return e }); err != nil {
 		r.Helper("cleanup")
@@ -484,8 +519,16 @@ func cmdTune(args []string) error {
 	}
 	n := *deploy
 	if n < 0 {
-		s, _ := cliPrompt("Keep the top N configs running on the server? N (0 = none) [0]", false)
-		n, _ = strconv.Atoi(s)
+		if *asJSON {
+			n = 3
+		} else {
+			s, _ := cliPrompt("Keep the top N configs running on the server? N (0 = none) [3]", false)
+			if strings.TrimSpace(s) == "" {
+				n = 3
+			} else {
+				n, _ = strconv.Atoi(s)
+			}
+		}
 	}
 	if n <= 0 {
 		out, _ := r.Helper("cleanup")
@@ -516,22 +559,26 @@ func afterDeploy(r *remote.Server, st *state.State) {
 }
 
 func printDeployment(st *state.State) {
-	fmt.Printf("\n[+] deployed %d configs (systemd unit xray-autotune), address %s", len(st.Entries), st.Addr())
-	if st.CDNDomain != "" {
-		fmt.Printf(", CDN %s", st.CDNDomain)
+	out := os.Stdout
+	if tuneJSON {
+		out = os.Stderr
 	}
-	fmt.Println()
+	fmt.Fprintf(out, "\n[+] deployed %d configs (systemd unit xray-autotune), address %s", len(st.Entries), st.Addr())
+	if st.CDNDomain != "" {
+		fmt.Fprintf(out, ", CDN %s", st.CDNDomain)
+	}
+	fmt.Fprintln(out)
 	for _, u := range st.Users {
 		if !u.Enabled {
 			continue
 		}
 		if sub := SubURL(st, u); sub != "" {
-			fmt.Printf("  %-16s %s  (refresh to get the new configs)\n", u.Name, sub)
+			fmt.Fprintf(out, "  %-16s %s  (refresh to get the new configs)\n", u.Name, sub)
 			continue
 		}
-		fmt.Printf("\n# %s\n", u.Name)
+		fmt.Fprintf(out, "\n# %s\n", u.Name)
 		for _, l := range protocols.Links(st, u) {
-			fmt.Println(l)
+			fmt.Fprintln(out, l)
 		}
 	}
 }

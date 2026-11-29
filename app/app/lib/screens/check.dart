@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../main.dart';
+import '../state/app_state.dart';
 import '../ui/glass.dart';
 import '../ui/i18n.dart';
 import 'user_tune.dart';
@@ -125,6 +126,13 @@ class CheckScreen extends StatelessWidget {
             ? OutlinedButton(onPressed: s.stopCheck, child: Text(T.s('stop')))
             : FilledButton(onPressed: s.sub == null ? null : s.startCheck, child: Text(check == null ? T.s('checkStart') : T.s('checkAgain'))),
       ),
+      if (!running && s.server != null && ok > 0 && bad >= 1 && bad <= 2) ...[
+        const SizedBox(height: Space.s),
+        SizedBox(
+          height: 48,
+          child: OutlinedButton(onPressed: () => changeBlocked(context, s, results), child: Text(T.s('checkChange'))),
+        ),
+      ],
     ];
     return XPage(
       title: T.s('checkTitle'),
@@ -157,6 +165,30 @@ class CheckScreen extends StatelessWidget {
     }
     return [if (warm > 0) '$warm ms', if (down > 0) '${(down / 8).toStringAsFixed(1)} MB/s'].join(' · ');
   }
+}
+
+/// New SNI, port or path for the one or two configs this network blocks, while others work.
+Future<void> changeBlocked(BuildContext context, AppState s, List<Map<String, dynamic>> results) async {
+  final srv = s.server;
+  if (srv == null) return;
+  final ids = [
+    for (final r in results)
+      if (r['state'] == 'blocked') (r['id'] as String? ?? ''),
+  ].where((id) => id.isNotEmpty);
+  final lines = <String>[];
+  try {
+    for (final id in ids) {
+      final r = await s.manage('manage.xtune', srv, {
+        'args': ['change', id, '--json'],
+      });
+      final out = ((r as Map)['output'] as String? ?? '').trim();
+      if (out.isNotEmpty) lines.add(out);
+    }
+  } catch (e) {
+    lines.add('$e');
+  }
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(lines.isEmpty ? T.s('checkChangeDone') : lines.join('\n'))));
 }
 
 class _Count extends StatelessWidget {

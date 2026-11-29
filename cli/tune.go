@@ -57,6 +57,8 @@ type TuneOpts struct {
 	Zone                          string      // Cloudflare zone: domains not given get random names in it
 	CleanIPs                      int         // CDN and Worker configs: also measure them through this many clean edge IPs
 	Prepare                       bool        // start the test matrix without measuring it: an app measures it (tune --prepare)
+	Address                       string      // public address clients dial, when nothing is deployed yet
+	Quiet                         bool        // a live board is showing: don't also print each variant
 	Grid                          bool        // the fixed grid of client settings only: no samples, no second round
 	Evolve                        int         // second round: mutations per good variant (0: none)
 	Prior                         Prior       // what worked before on this network (memory.go), guiding the samples
@@ -64,6 +66,7 @@ type TuneOpts struct {
 	Relays                        []string    // relays whose routes are tuned too: names, "all" (default) or "none"
 	RelayDial                     RouteDialer // connects to a relay; nil: no routes
 	Log                           func(string)
+	Emit                          func(TuneEvent) // progress, when someone is listening (--json, the live board)
 
 	deployed *state.State  // the server's deployment, if any
 	worker   *state.Worker // the Worker the test entries go through
@@ -102,7 +105,7 @@ func (o TuneOpts) rng() *mrand.Rand {
 
 func (o *TuneOpts) defaults() {
 	if o.Depth == "" {
-		o.Depth = "deep"
+		o.Depth = "smart"
 	}
 	if o.Probes == 0 {
 		o.Probes = 5
@@ -138,6 +141,7 @@ type Variant struct {
 	Down, Up   float64
 	Benched    bool
 	Score      float64
+	Skipped    bool   // the rest of a config's sweep, left out once a sample of it failed to answer
 	Round      int    `json:",omitempty"` // the search round that added it (0: the first)
 	Via        string `json:",omitempty"` // the relay this route goes through ("" direct)
 
@@ -853,10 +857,98 @@ func pick(vs []*Variant) *Variant {
 	return best
 }
 
-// RunTests measures the variants in rounds (successive halving): every variant gets a quick screen,
-// the ones that got through get the rest of the probes, then, when searching, the best are mutated
-// into a second round (Evolve) measured the same way; the best of each (entry, fragment, mode)
-// group gets the throughput test.
+// TuneEvent is one step of a tune, for --json and the live board.
+type TuneEvent struct {
+	Event    string  `json:"event"`
+	Depth    string  `json:"depth,omitempty"`
+	Total    int     `json:"total,omitempty"`
+	Done     int     `json:"done,omitempty"`
+	Label    string  `json:"label,omitempty"`
+	OK       int     `json:"ok,omitempty"`
+	N        int     `json:"n,omitempty"`
+	Warm     int     `json:"warmMs,omitempty"`
+	Down     float64 `json:"downMbps,omitempty"`
+	Up       float64 `json:"upMbps,omitempty"`
+	Round    int     `json:"round,omitempty"`
+	State    string  `json:"state,omitempty"`
+	Reason   string  `json:"reason,omitempty"`
+	Estimate int     `json:"estimateSec,omitempty"`
+	Family   string  `json:"family,omitempty"`
+}
+
+func (o TuneOpts) emit(e TuneEvent) {
+	if o.Emit != nil {
+		o.Emit(e)
+	}
+}
+
+// estimateSecs is a rough wall-clock for a tune: screening, then the benchmark.
+func estimateSecs(o TuneOpts, n int) int {
+	p := o.Parallel
+	if p < 1 {
+		p = 1
+	}
+	screen := n * 2 / p
+	benchN := o.Top
+	if benchN > n {
+		benchN = n
+	}
+	if benchN > 12 {
+		benchN = 12
+	}
+	rounds := o.Rounds
+	if rounds < 1 {
+		rounds = 1
+	}
+	secs := o.Secs
+	if secs < 1 {
+		secs = 8
+	}
+	return screen + benchN*rounds*secs
+}
+
+// entryGroups keeps variants of one config together, in the order they were planned.
+func entryGroups(vs []*Variant) [][]*Variant {
+	var order []string
+	g := map[string][]*Variant{}
+	for _, v := range vs {
+		if _, ok := g[v.Entry.ID]; !ok {
+			order = append(order, v.Entry.ID)
+		}
+		g[v.Entry.ID] = append(g[v.Entry.ID], v)
+	}
+	var out [][]*Variant
+	for _, id := range order {
+		out = append(out, g[id])
+	}
+	return out
+}
+
+// sampleSize is how many variants of one config are measured before the rest of its fingerprint
+// sweep can be skipped. A config with only a few variants is always measured whole.
+func sampleSize(n int) int {
+	if n <= 3 {
+		return n
+	}
+	return 2
+}
+
+// sampleFailed reports that none of the sampled variants answered.
+func sampleFailed(vs []*Variant) bool {
+	if len(vs) == 0 {
+		return false
+	}
+	for _, v := range vs {
+		if v.Ok > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// RunTests screens each config's sample first (a family that does not answer is not swept further),
+// gives the ones that got through the rest of the probes, then, when searching, measures a second
+// round evolved from the best. The best of each (entry, fragment, mode, route) group is benchmarked.
 func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Variant, error) {
 	h, err := harnessFor(o.XrayBin, st, u, vs, o.Out, true)
 	if err != nil {
@@ -865,15 +957,16 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 	setActiveHarness(h)
 	defer func() { setActiveHarness(nil); h.stop() }()
 
+	o.emit(TuneEvent{Event: "plan", Depth: o.Depth, Total: len(vs), Estimate: estimateSecs(o, len(vs))})
 	screen := min(o.Probes, 2)
 	if len(vs) <= 3*o.Parallel { // small matrices: no halving, every variant gets every probe
 		screen = o.Probes
 	}
-	probeAll(o, vs, screen, "screen")
+	screenFamilies(o, vs, screen)
 	if rest := o.Probes - screen; rest > 0 {
 		var alive []*Variant
 		for _, v := range vs {
-			if v.Ok > 0 {
+			if v.Ok > 0 && !v.Skipped {
 				alive = append(alive, v)
 			}
 		}
@@ -884,7 +977,7 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 	if o.Evolve > 0 {
 		var good []*Variant
 		for _, v := range vs {
-			if v.Ok > 0 && v.handshake == nil && v.dial == nil {
+			if v.Ok > 0 && !v.Skipped && v.handshake == nil && v.dial == nil {
 				good = append(good, v)
 			}
 		}
@@ -910,7 +1003,7 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 	var alive []*Variant
 	answered := false
 	for _, v := range vs {
-		if v.Ok > 0 && v.handshake == nil { // VPNs only answer a handshake: nothing to benchmark
+		if v.Ok > 0 && !v.Skipped && v.handshake == nil { // VPNs only answer a handshake: nothing to benchmark
 			alive = append(alive, v)
 		}
 		answered = answered || v.Ok > 0
@@ -919,7 +1012,7 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 		return vs, fmt.Errorf("nothing connected - the server may be blocked from this network (see %s/xray.log)", o.Out)
 	}
 	sortByProbe(alive)
-	// few-ms latency gaps are noise: give every (entry, fragment, mode, clean IP) group a throughput number
+	// few-ms latency gaps are noise: give every (entry, fragment, mode, clean IP, route) group a throughput number
 	var promo []*Variant
 	seen := map[string]bool{}
 	for _, v := range alive {
@@ -940,9 +1033,12 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 	o.Log(fmt.Sprintf("\n[benchmark] %d variants x %d rounds, %ds per transfer", len(promo), o.Rounds, o.Secs))
 	for r := 0; r < o.Rounds; r++ {
 		for _, v := range promo {
-			d, u := benchFor(v, o.Secs, o.Log)
-			v.Downs, v.Ups = append(v.Downs, d), append(v.Ups, u)
-			o.Log(fmt.Sprintf("  r%d %-56s down=%7.2f  up=%6.2f Mbps", r+1, v.Label, d, u))
+			d, up := benchFor(v, o.Secs, o.Log)
+			v.Downs, v.Ups = append(v.Downs, d), append(v.Ups, up)
+			if !o.Quiet {
+				o.Log(fmt.Sprintf("  r%d %-56s down=%7.2f  up=%6.2f Mbps", r+1, v.Label, d, up))
+			}
+			o.emit(TuneEvent{Event: "benchmark", Round: r + 1, Label: v.Label, Down: d, Up: up, Family: v.Entry.ID})
 		}
 	}
 	for _, v := range promo {
@@ -953,6 +1049,63 @@ func RunTests(o TuneOpts, st *state.State, u state.User, vs []*Variant) ([]*Vari
 	}
 	sort.SliceStable(vs, func(i, j int) bool { return vs[i].Score > vs[j].Score })
 	return vs, nil
+}
+
+// screenFamilies measures a sample of each config first. When none of that sample answers, the
+// rest of the config is not probed.
+func screenFamilies(o TuneOpts, vs []*Variant, n int) {
+	o.Log(fmt.Sprintf("\n[screen] %d variants, %d probes each, %d in parallel", len(vs), n, o.Parallel))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	sem := make(chan struct{}, o.Parallel)
+	done := 0
+	note := func(v *Variant, state string) {
+		mu.Lock()
+		done++
+		if !o.Quiet {
+			if state == "skipped" {
+				o.Log(fmt.Sprintf("  %3d/%d %-56s skipped (nothing in this family answered)", done, len(vs), v.Label))
+			} else {
+				o.Log(fmt.Sprintf("  %3d/%d %-56s ok=%d/%d cold=%5s warm=%5s", done, len(vs), v.Label, v.Ok, v.N, ms(v.Cold), ms(v.Warm)))
+			}
+		}
+		o.emit(TuneEvent{Event: "screen", Done: done, Total: len(vs), Label: v.Label, OK: v.Ok, N: v.N, Warm: v.Warm, State: state, Family: v.Entry.ID})
+		mu.Unlock()
+	}
+	for _, g := range entryGroups(vs) {
+		wg.Add(1)
+		go func(g []*Variant) {
+			defer wg.Done()
+			take := sampleSize(len(g))
+			var inner sync.WaitGroup
+			run := func(v *Variant, skip bool) {
+				inner.Add(1)
+				sem <- struct{}{}
+				go func() {
+					defer inner.Done()
+					defer func() { <-sem }()
+					if skip {
+						v.Skipped = true
+						note(v, "skipped")
+						return
+					}
+					probeFor(v, n)
+					note(v, "")
+				}()
+			}
+			for _, v := range g[:take] {
+				run(v, false)
+			}
+			inner.Wait()
+			rest := g[take:]
+			skip := sampleFailed(g[:take]) && len(rest) > 0
+			for _, v := range rest {
+				run(v, skip)
+			}
+			inner.Wait()
+		}(g)
+	}
+	wg.Wait()
 }
 
 // probeAll probes the variants, o.Parallel at a time.
@@ -971,7 +1124,10 @@ func probeAll(o TuneOpts, vs []*Variant, n int, what string) {
 			probeFor(v, n)
 			mu.Lock()
 			done++
-			o.Log(fmt.Sprintf("  %3d/%d %-56s ok=%d/%d cold=%5s warm=%5s", done, len(vs), v.Label, v.Ok, v.N, ms(v.Cold), ms(v.Warm)))
+			if !o.Quiet {
+				o.Log(fmt.Sprintf("  %3d/%d %-56s ok=%d/%d cold=%5s warm=%5s", done, len(vs), v.Label, v.Ok, v.N, ms(v.Cold), ms(v.Warm)))
+			}
+			o.emit(TuneEvent{Event: "screen", Done: done, Total: len(vs), Label: v.Label, OK: v.Ok, N: v.N, Warm: v.Warm, Family: v.Entry.ID})
 			mu.Unlock()
 		}(v)
 	}

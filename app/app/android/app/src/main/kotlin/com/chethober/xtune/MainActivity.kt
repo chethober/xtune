@@ -114,6 +114,18 @@ class MainActivity : FlutterFragmentActivity() {
                     XtuneVpnService.stop(this)
                     result.success(null)
                 }
+                "stayAwake" -> {
+                    if (call.argument<Boolean>("on") == true) {
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    result.success(null)
+                }
+                "notify" -> {
+                    notifyTune(call.argument<String>("title") ?: "xtune", call.argument<String>("body") ?: "")
+                    result.success(null)
+                }
                 "apps" -> thread {
                     val apps = installedApps()
                     runOnUiThread { result.success(apps) }
@@ -184,6 +196,35 @@ class MainActivity : FlutterFragmentActivity() {
             pendingResult?.success("{\"ok\":false,\"error\":\"VPN permission was not given\"}")
             pendingResult = null
         }
+    }
+
+    /** A finished tune, so the phone can be put down and picked up to deploy. */
+    private fun notifyTune(title: String, body: String) {
+        val nm = getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel("tune", "Tune", android.app.NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        val open = android.app.PendingIntent.getActivity(
+            this, 18, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val b = if (Build.VERSION.SDK_INT >= 26) {
+            android.app.Notification.Builder(this, "tune")
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(this)
+        }
+        nm.notify(
+            8,
+            b.setSmallIcon(R.drawable.ic_vpn)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+        )
     }
 
     /**

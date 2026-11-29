@@ -133,11 +133,12 @@ void main() {
     expect(find.text('2 OF 3 GOT THROUGH'), findsOneWidget);
     if (Platform.environment['SHOTS'] != null) await expectLater(find.byType(TunePage), matchesGoldenFile('shots/tune-measured.png'));
     await t.dragUntilVisible(find.text('Deploy'), find.byType(Scrollable).first, const Offset(0, -300));
-    await t.tap(find.text('2'));
-    await t.pump();
     await t.tap(find.text('Deploy'));
     await t.pump();
-    expect(core.calls['manage.tune.deploy'], {'id': 't1', 'n': 2});
+    final dep = core.calls['manage.tune.deploy']!;
+    expect(dep['id'], 't1');
+    expect(dep['n'], 2);
+    expect((dep['keep'] as List).toSet(), {'r-tcp:443', 'ssh:2222'});
     await t.pump(const Duration(seconds: 1));
     await t.pump(const Duration(milliseconds: 300));
     expect(find.text('Tune again'), findsOneWidget);

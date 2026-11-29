@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../ui/fmt.dart';
 
 /// A subscription the user added (or links they pasted: no URL), the last profile fetched from it,
@@ -173,7 +175,7 @@ class RouteRule {
 
 /// The app's settings. Stored as JSON; a field missing in an older file reads as its default.
 class Settings {
-  String mode = 'vpn'; // vpn (whole device) | proxy
+  String mode = Platform.isMacOS ? 'proxy' : 'vpn'; // vpn (whole device) | proxy. macOS has proxy mode.
   String? selected; // null: Auto
   bool shareLan = false;
   bool domestic = true;

@@ -46,7 +46,7 @@ func TestTuneFromTheApp(t *testing.T) {
 		switch {
 		case cmd == "true":
 			return "", 0
-		case cmd == "xtune 'tune' '--prepare' '--depth' 'smart' '--protocols' 'mtproto,ssh'":
+		case cmd == "xtune 'tune' '--prepare' '--depth' 'smart' '--protocols' 'mtproto,ssh' '--address' '127.0.0.1'":
 			return string(tpJSON) + "\n", 0
 		case strings.Contains(cmd, "cat > /opt/xray-autotune/app-report.json"):
 			mu.Lock()
@@ -93,7 +93,7 @@ func TestTuneFromTheApp(t *testing.T) {
 	if len(v.Skipped) != 1 {
 		t.Error("variants another app runs are listed as skipped")
 	}
-	if v, err = DeployTune(v.ID, 2); err != nil {
+	if v, err = DeployTune(v.ID, 2, nil, ServerConn{}); err != nil {
 		t.Fatal(err)
 	}
 	for v.Phase == "deploying" && time.Now().Before(deadline) {

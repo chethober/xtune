@@ -1,6 +1,6 @@
 # xtune client
 
-The app for [xtune](https://github.com/chethober/xtune) servers, on **Android, Linux and Windows**.
+The app for [xtune](https://github.com/chethober/xtune) servers, on **Android, Linux, Windows and macOS**.
 
 - **Connect**: paste or scan your subscription link and tap once (refresh or remove it from Home). Auto mode uses the config that works best on the
   network you are on, and switches to the next when one is blocked: across every kind the server runs, not only Xray
@@ -55,6 +55,9 @@ From [Releases](https://github.com/chethober/xtune/releases):
   your password through polkit; proxy mode needs nothing.
 - **Windows**: unzip `xtune-…-windows-x64.zip` anywhere and run `xtune.exe`. Whole-device mode asks for
   administrator rights.
+- **macOS**: unpack `xtune-…-macos-arm64.tar.gz` (Apple silicon) or `xtune-…-macos-amd64.tar.gz` (Intel) and open
+  `xtune.app`. The first open is from Finder (right-click, Open): the build is not signed. Proxy mode sets the
+  system proxy and asks for an administrator password. Whole-device mode is not available on macOS yet.
 
 `SHA256SUMS` lists every file's checksum.
 
@@ -79,7 +82,7 @@ Needs Go and Flutter 3.50. Run these from `app/`; the core builds against `../cl
 
 ```sh
 scripts/fetch-geo.sh core/testdata/geo && (cd core && go test ./...)   # the core, with end-to-end tests
-scripts/build-desktop.sh linux                                        # or windows, on Windows
+scripts/build-desktop.sh linux                                        # or windows, on Windows; macos on a Mac
 scripts/build-android-core.sh && (cd app && flutter build apk --split-per-abi --split-debug-info=build/symbols)
 ```
 

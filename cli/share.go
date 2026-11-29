@@ -63,6 +63,7 @@ type NetReport struct {
 	ASName  string        `json:"asName,omitempty"`
 	Time    int64         `json:"time"`
 	Results []CheckResult `json:"results"`
+	Keep    []string      `json:"keep,omitempty"` // labels the measuring app chose to deploy
 }
 
 const pendingFile = remote.Dir + "/pending.json"
@@ -289,6 +290,7 @@ func DeployPending(r *remote.Server, reports []*NetReport, n int, w io.Writer) (
 	if err != nil {
 		return nil, err
 	}
+	reports = mergeReports(loadSavedReports(r), reports)
 	own := netScores{Name: orStr(p.Network, "your network"), Score: map[string]float64{}}
 	for _, v := range p.Variants {
 		own.Score[v.Label] = v.Score
@@ -312,6 +314,7 @@ func DeployPending(r *remote.Server, reports []*NetReport, n int, w io.Writer) (
 	}
 	chosen, uncovered := mergeChoice(p.Variants, nets, n)
 	chosen = withFamilies(chosen, p.Variants, nets)
+	chosen = applyKeep(p.Variants, chosen, nets, reports)
 	for i, v := range chosen {
 		chosen[i] = domainVariant(v, p.Variants)
 	}
@@ -366,9 +369,103 @@ func DeployPending(r *remote.Server, reports []*NetReport, n int, w io.Writer) (
 			fmt.Fprintln(w, "[!] ranking the configs for "+rep.Network+":", err)
 		}
 	}
-	r.Root("rm -f " + remote.Quote(pendingFile))
+	r.Root("rm -f " + remote.Quote(pendingFile) + " " + remote.Quote(profileFile) + " " + remote.Quote(reportsFile))
 	if _, err := r.Helper("stop-test"); err != nil {
 		fmt.Fprintln(w, "[!] stopping the test instance failed (it expires by itself):", err)
 	}
 	return st, nil
+}
+
+// mergeReports adds reports phones already stored on the server. A report passed on the command
+// line replaces a stored one from the same network.
+func mergeReports(saved, passed []*NetReport) []*NetReport {
+	type key struct{ id, network, asn string }
+	out := map[key]*NetReport{}
+	var order []key
+	add := func(rep *NetReport) {
+		if rep == nil {
+			return
+		}
+		k := key{rep.ID, rep.Network, rep.ASN}
+		if _, ok := out[k]; !ok {
+			order = append(order, k)
+		}
+		out[k] = rep
+	}
+	for _, rep := range saved {
+		add(rep)
+	}
+	for _, rep := range passed {
+		add(rep)
+	}
+	var reps []*NetReport
+	for _, k := range order {
+		reps = append(reps, out[k])
+	}
+	return reps
+}
+
+// applyKeep deploys the labels the app chose. Other networks still get a config when none of
+// those work there. No labels: the merged choice stands.
+func applyKeep(vs, chosen []*Variant, nets []netScores, reports []*NetReport) []*Variant {
+	var keep []string
+	from := ""
+	for _, rep := range reports {
+		if len(rep.Keep) > 0 {
+			keep, from = rep.Keep, rep.Network
+			break
+		}
+	}
+	if len(keep) == 0 {
+		return chosen
+	}
+	by := map[string]*Variant{}
+	for _, v := range vs {
+		by[v.Label] = v
+	}
+	var picked []*Variant
+	have := map[string]bool{}
+	for _, l := range keep {
+		if v := by[l]; v != nil && !have[l] {
+			picked = append(picked, v)
+			have[l] = true
+		}
+	}
+	if len(picked) == 0 {
+		return chosen
+	}
+	bestOf := func(ns netScores) float64 {
+		b := 0.0
+		for _, s := range ns.Score {
+			b = max(b, s)
+		}
+		return b
+	}
+	works := func(v *Variant, ns netScores) bool {
+		b := bestOf(ns)
+		return b > 0 && ns.Score[v.Label] >= 0.5*b
+	}
+	for _, ns := range nets {
+		if ns.Name == from {
+			continue
+		}
+		covered := false
+		for _, v := range picked {
+			if works(v, ns) {
+				covered = true
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		for _, v := range chosen {
+			if !have[v.Label] && works(v, ns) {
+				picked = append(picked, v)
+				have[v.Label] = true
+				break
+			}
+		}
+	}
+	return picked
 }

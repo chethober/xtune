@@ -116,7 +116,8 @@ func updateGet(u string, timeout time.Duration) (*http.Response, error) {
 }
 
 // CheckUpdate asks GitHub for the latest release and picks the file for platform (the end of
-// the release's file names: android-arm64-v8a.apk, linux-x64.tar.gz, windows-x64.zip).
+// the release's file names: android-arm64-v8a.apk, linux-x64.tar.gz, windows-x64.zip,
+// macos-arm64.tar.gz, macos-amd64.tar.gz).
 func CheckUpdate(platform string) (UpdateInfo, error) {
 	info := UpdateInfo{Current: Version}
 	resp, err := updateGet(releasesAPI, 20*time.Second)
@@ -298,10 +299,11 @@ func UpdateStatus() UpdateJob {
 // Windows allows; retries cover the moments the old app and its core take to exit.
 func ApplyUpdate(archive, dir string) error {
 	type entry struct {
-		name string
-		mode os.FileMode
-		open func() (io.ReadCloser, error)
-		dir  bool
+		name, link string
+		mode       os.FileMode
+		open       func() (io.ReadCloser, error)
+		dir        bool
+		symlink    bool
 	}
 	var entries []entry
 	switch {
@@ -334,8 +336,12 @@ func ApplyUpdate(archive, dir string) error {
 			if err != nil {
 				return err
 			}
+			if h.Typeflag == tar.TypeSymlink {
+				entries = append(entries, entry{name: h.Name, symlink: true, link: h.Linkname})
+				continue
+			}
 			if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
-				continue // links are not part of the app's tarball
+				continue
 			}
 			b, err := io.ReadAll(io.LimitReader(tr, 512<<20))
 			if err != nil {
@@ -374,6 +380,19 @@ func ApplyUpdate(archive, dir string) error {
 			}
 			continue
 		}
+		if e.symlink {
+			if !safeLink(e.link) {
+				return fmt.Errorf("unsafe link in the archive: %s", e.name)
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+			os.Remove(dst)
+			if err := os.Symlink(e.link, dst); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
@@ -406,6 +425,19 @@ func ApplyUpdate(archive, dir string) error {
 		}
 	}
 	return nil
+}
+
+// safeLink is a relative link that stays inside the app folder. A macOS build is full of those.
+func safeLink(link string) bool {
+	if link == "" || filepath.IsAbs(link) || strings.HasPrefix(link, `\`) || strings.HasPrefix(link, "/") {
+		return false
+	}
+	for p := range strings.SplitSeq(filepath.ToSlash(link), "/") {
+		if p == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // CleanOldFiles removes what ApplyUpdate moved aside, once the new version runs.

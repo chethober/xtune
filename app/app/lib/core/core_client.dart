@@ -134,6 +134,11 @@ class DesktopCore extends CoreClient {
           "Start-Process -FilePath '${_exe.replaceAll("'", "''")}' -ArgumentList $quoted -Verb RunAs -WindowStyle Hidden",
         ]);
         if (r.exitCode != 0) throw CoreError('administrator rights were not granted');
+      } else if (Platform.isMacOS) {
+        final cmd = [_exe, ...args, '--assets', File(_exe).parent.path].map((a) => "'${a.replaceAll("'", "'\\''")}'").join(' ');
+        final script = 'do shell script "nohup ${cmd.replaceAll('\\', '\\\\').replaceAll('"', '\\"')} >/dev/null 2>&1 &" with administrator privileges';
+        final r = await Process.run('osascript', ['-e', script]);
+        if (r.exitCode != 0) throw CoreError('administrator rights were not granted');
       } else {
         final p = await Process.start('pkexec', [_exe, ...args, '--assets', File(_exe).parent.path]);
         _proc = p;
@@ -153,7 +158,7 @@ class DesktopCore extends CoreClient {
             break;
           }
         }
-        if (!Platform.isWindows && _proc == null) throw CoreError('administrator rights were not granted');
+        if (!Platform.isWindows && !Platform.isMacOS && _proc == null) throw CoreError('administrator rights were not granted');
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
       if (_port == null) throw CoreError('the engine did not start with administrator rights');

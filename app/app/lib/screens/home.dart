@@ -13,6 +13,7 @@ import '../ui/power_button.dart';
 import '../ui/route_map.dart';
 import 'add_sub.dart';
 import 'community.dart';
+import 'manage.dart';
 import 'options.dart';
 import 'settings.dart' show updateNow;
 
@@ -384,6 +385,15 @@ class _EmptyState extends StatelessWidget {
             onPressed: () => openCommunity(context),
             icon: const Icon(Icons.public_rounded),
             label: Text(T.s('communityBrowse')),
+          ),
+          const SizedBox(height: Space.s),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(200, 48)),
+            onPressed: () async {
+              if (await startFirstTune(context) && context.mounted) AppScope.of(context).connect();
+            },
+            icon: const Icon(Icons.dns_rounded),
+            label: Text(T.s('setupServer')),
           ),
           if (Platform.isAndroid) ...[
             const SizedBox(height: Space.s),

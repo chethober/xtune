@@ -137,6 +137,7 @@ func TestApplyUpdate(t *testing.T) {
 		tw.WriteHeader(&tar.Header{Name: f.name, Mode: f.mode, Size: int64(len(f.body)), Typeflag: typ})
 		tw.Write([]byte(f.body))
 	}
+	tw.WriteHeader(&tar.Header{Name: "xtune/current", Typeflag: tar.TypeSymlink, Linkname: "xtune"})
 	tw.Close()
 	gz.Close()
 	arc := filepath.Join(t.TempDir(), "xtune-v9-linux-x64.tar.gz")
@@ -155,6 +156,9 @@ func TestApplyUpdate(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "keep.txt")); string(b) != "mine" {
 		t.Error("other files left alone")
+	}
+	if target, err := os.Readlink(filepath.Join(dir, "current")); err != nil || target != "xtune" {
+		t.Errorf("symlink: %q %v", target, err)
 	}
 	// a Windows zip: files at its root; and nothing may land outside the folder
 	var zb bytes.Buffer

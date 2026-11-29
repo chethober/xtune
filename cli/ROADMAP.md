@@ -26,7 +26,7 @@ The first release that promises stability, not just features.
   reaches into the doctor checks, the Worker deployment and Xray installation, which need their own packages.
 - [ ] **TUI redesign**, growing the dashboard into the main interface:
   - a sortable, filterable users table with inline actions (enable, renew, QR);
-  - a live tune view: a grid that fills in as variants finish, with a running leaderboard;
+  - a live tune view: shipped (a leaderboard while variants finish, in the CLI and the app);
   - a command palette (Ctrl+K) that also shows the matching CLI command;
   - a client-side console that draws the server's state locally (fetched as JSON over SSH) instead of running the
     server's TUI over SSH;

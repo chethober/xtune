@@ -2,7 +2,7 @@
 
 [Docs](README.md) · [Tuning](tuning.md) · [Server](server.md) · [Multi-hop](multihop.md) · [Operations](operations.md) · [Compatibility](compatibility.md) · [Architecture](architecture.md)
 
-`xtune tune` runs on your computer, connected to your server over SSH. Run it from the network your users are on:
+`xtune tune` runs on your computer, connected to your server over SSH. It defaults to smart depth (the settings that usually matter); `--depth deep` tries every fingerprint, fragment and transport. Run it from the network your users are on:
 it measures every config **from there**, so it tells you what works on that network today.
 
 ```sh

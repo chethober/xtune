@@ -17,6 +17,7 @@ import (
 	"github.com/chethober/xtune/pkg/protocols"
 	"github.com/chethober/xtune/pkg/remote"
 	"github.com/chethober/xtune/pkg/state"
+	"golang.org/x/term"
 )
 
 var (
@@ -407,7 +408,7 @@ func (t *tui) tune() error {
 	if err != nil {
 		return err
 	}
-	o := TuneOpts{XrayBin: bin, CleanIPs: defaultCleanIPs}
+	o := TuneOpts{XrayBin: bin, CleanIPs: defaultCleanIPs, Depth: "smart"}
 	old, err := state.Load(t.r)
 	if err != nil {
 		return err
@@ -458,6 +459,11 @@ func (t *tui) tune() error {
 	o.Zone, o.Cloudflare = strings.TrimSpace(o.Zone), strings.TrimSpace(o.Cloudflare)
 	o.Rounds = atoiOr(rounds, 2)
 	fmt.Println(dimStyle.Render("Ctrl+C stops the test and cleans up the server."))
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		b := newLiveBoard(os.Stdout)
+		o.Quiet = true
+		o.Emit = b.add
+	}
 	var res *TuneResult
 	if err := guarded(t.r, func() error { var e error; res, e = Tune(t.r, o); return e }); err != nil {
 		t.r.Helper("cleanup")

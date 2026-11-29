@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:math';
 
@@ -111,7 +112,10 @@ class AppState extends ChangeNotifier {
     if (!Platform.isAndroid) {
       // files an update moved aside are free now that this version runs
       unawaited(
-        Process.run(DesktopCore.coreExe, ['--cleanup', File(Platform.resolvedExecutable).parent.path]).catchError((_) => ProcessResult(0, 0, '', '')),
+        Process.run(DesktopCore.coreExe, [
+          '--cleanup',
+          Platform.isMacOS ? Directory(File(Platform.resolvedExecutable).parent.path).parent.parent.path : File(Platform.resolvedExecutable).parent.path,
+        ]).catchError((_) => ProcessResult(0, 0, '', '')),
       );
     }
     unawaited(refreshCrashCount());
@@ -398,8 +402,10 @@ class AppState extends ChangeNotifier {
         opts['ipv6'] = settings.ipv6;
         await (core as AndroidCore).startVpn(s.profile, opts, settings.perAppMode, settings.apps);
       } else {
-        if (settings.mode == 'vpn') {
+        if (settings.mode == 'vpn' || Platform.isMacOS) {
           await core.ensureElevated();
+        }
+        if (settings.mode == 'vpn') {
           opts['routes'] = true;
         } else {
           opts['systemProxy'] = !Platform.isAndroid;
@@ -701,6 +707,7 @@ class AppState extends ChangeNotifier {
       final abi = await (core as AndroidCore).native('abi') as String? ?? 'arm64-v8a';
       return 'android-$abi.apk';
     }
+    if (Platform.isMacOS) return Abi.current() == Abi.macosArm64 ? 'macos-arm64.tar.gz' : 'macos-amd64.tar.gz';
     return Platform.isWindows ? 'windows-x64.zip' : 'linux-x64.tar.gz';
   }
 
@@ -765,7 +772,8 @@ class AppState extends ChangeNotifier {
       return await (core as AndroidCore).native('installApk', {'path': path}) as String? ?? 'missing';
     }
     if (automatic && (connected || busy)) return 'later'; // never drop a connection on its own
-    final dir = File(Platform.resolvedExecutable).parent.path;
+    var dir = File(Platform.resolvedExecutable).parent.path;
+    if (Platform.isMacOS) dir = Directory(dir).parent.parent.path; // xtune.app, not Contents/MacOS
     final tmp = await Directory.systemTemp.createTemp('xtune-update');
     final updater = '${tmp.path}/${Platform.isWindows ? 'xtune-updater.exe' : 'xtune-updater'}';
     await File(DesktopCore.coreExe).copy(updater);

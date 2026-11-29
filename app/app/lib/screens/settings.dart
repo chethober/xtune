@@ -133,7 +133,7 @@ class SettingsScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(Space.xs, Space.s, Space.xs, 0),
           child: Text(
             st.mode == 'vpn'
-                ? (android ? T.s('modeVpnHint') : T.s('adminNeeded'))
+                ? (android ? T.s('modeVpnHint') : Platform.isMacOS ? T.s('modeVpnMac') : T.s('adminNeeded'))
                 : T.s('modeProxyHint', {'socks': st.socksPort, 'http': st.httpPort}),
             style: Type.caption,
           ),
@@ -239,8 +239,10 @@ class SettingsScreen extends StatelessWidget {
               _Value(T.s('alwaysOn'), T.s('alwaysOnHint'), '', () => (CoreClient.instance as AndroidCore).native('vpnSettings'))
             else if (Platform.isLinux)
               _Switch(T.s('killSwitch'), T.s('killSwitchHint'), st.killSwitch, (v) => set((x) => x.killSwitch = v))
-            else
-              ListTile(title: Text(T.s('killSwitch')), subtitle: Text(T.s('killSwitchWindows'))),
+            else if (Platform.isWindows)
+              ListTile(title: Text(T.s('killSwitch')), subtitle: Text(T.s('killSwitchWindows')))
+            else if (Platform.isMacOS)
+              ListTile(title: Text(T.s('killSwitch')), subtitle: Text(T.s('killSwitchMac'))),
             _Value(T.s('tweaks'), T.s('tweaksAllHint'), tweaksSummary(st.tweaks), () async {
               final t = await editTweaks(context, title: T.s('tweaks'), current: st.tweaks);
               if (t != null) await set((x) => x.tweaks = t);
