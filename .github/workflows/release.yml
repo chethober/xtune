@@ -181,7 +181,7 @@ jobs:
           # Wintun, the TUN driver Xray uses on Windows (whole-device mode)
           curl -fsSL -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           sha256sum wintun.zip # recorded in the log; pin it here once confirmed against wintun.net
-          unzip -q wintun.zip
+          7z x -y -bso0 wintun.zip # the Windows runner has no unzip
           cp wintun/bin/amd64/wintun.dll "$out/"
           cp wintun/LICENSE.txt "$out/wintun-LICENSE.txt"
           mkdir -p dist/symbols
