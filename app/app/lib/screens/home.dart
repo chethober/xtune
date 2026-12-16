@@ -75,7 +75,7 @@ class _HomeScreenState extends State<HomeScreen> {
       title: 'xtune',
       leading: Text('xtune', style: Type.wordmark),
       actions: [
-        if (sub != null) ...[_SubChip(state: s), if (!sub.local) _RefreshSub(state: s, sub: sub)],
+        if (sub != null) ...[SubChip(state: s), if (!sub.local) RefreshSub(state: s, sub: sub)],
       ],
       // the route and the usage: beside the button on wide screens, under it on phones
       side: [
@@ -85,7 +85,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: Space.m),
           GestureDetector(
             onTap: () => pushPage(context, AppScope(state: s, child: const UsagePage())),
-            child: _UsageCard(sub: sub),
+            child: UsageCard(sub: sub),
           ),
         ],
       ],
@@ -104,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         if (sub == null) ...[
           const SizedBox(height: 48),
-          _EmptyState(onAdd: () => showAddSub(context)),
+          HomeEmptyState(onAdd: () => showAddSub(context)),
         ] else ...[
           const SizedBox(height: Space.l),
           Center(
@@ -116,7 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const SizedBox(height: Space.s),
-          _StatusText(state: s),
+          HomeStatusText(state: s),
           const SizedBox(height: Space.xl),
           Segmented(
             labels: [T.s('auto'), T.s('pick')],
@@ -139,9 +139,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
-        if (sub != null && _quotaWarning(sub) != null) ...[
+        if (sub != null && quotaWarning(sub) != null) ...[
           const SizedBox(height: Space.m),
-          Notice(_quotaWarning(sub)!, color: X.warn, icon: Icons.data_usage_rounded),
+          Notice(quotaWarning(sub)!, color: X.warn, icon: Icons.data_usage_rounded),
         ],
         if (_captive && !s.connected) ...[
           const SizedBox(height: Space.m),
@@ -170,7 +170,7 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 /// Nearly out of data or time on the subscription.
-String? _quotaWarning(Sub sub) {
+String? quotaWarning(Sub sub) {
   final u = sub.usage;
   if (u.quota > 0 && u.fraction >= 0.9) {
     return T.s('quotaNearly', {'left': fmtBytes((u.quota - u.used).clamp(0, u.quota))});
@@ -180,8 +180,8 @@ String? _quotaWarning(Sub sub) {
   return null;
 }
 
-class _SubChip extends StatelessWidget {
-  const _SubChip({required this.state});
+class SubChip extends StatelessWidget {
+  const SubChip({super.key, required this.state});
   final AppState state;
 
   @override
@@ -241,15 +241,15 @@ Future<bool> removeSubAsk(BuildContext context, AppState state, Sub sub) async {
 }
 
 /// The header's refresh button: fetches the subscription in use again.
-class _RefreshSub extends StatefulWidget {
-  const _RefreshSub({required this.state, required this.sub});
+class RefreshSub extends StatefulWidget {
+  const RefreshSub({super.key, required this.state, required this.sub});
   final AppState state;
   final Sub sub;
   @override
-  State<_RefreshSub> createState() => _RefreshSubState();
+  State<RefreshSub> createState() => _RefreshSubState();
 }
 
-class _RefreshSubState extends State<_RefreshSub> {
+class _RefreshSubState extends State<RefreshSub> {
   bool busy = false;
 
   @override
@@ -357,8 +357,8 @@ void _pickSub(BuildContext context, AppState state) {
   );
 }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onAdd});
+class HomeEmptyState extends StatelessWidget {
+  const HomeEmptyState({super.key, required this.onAdd});
   final VoidCallback onAdd;
 
   @override
@@ -410,8 +410,8 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class _StatusText extends StatelessWidget {
-  const _StatusText({required this.state});
+class HomeStatusText extends StatelessWidget {
+  const HomeStatusText({super.key, required this.state});
   final AppState state;
 
   @override
@@ -517,8 +517,8 @@ class _Stat extends StatelessWidget {
   );
 }
 
-class _UsageCard extends StatelessWidget {
-  const _UsageCard({required this.sub});
+class UsageCard extends StatelessWidget {
+  const UsageCard({super.key, required this.sub});
   final Sub sub;
 
   @override

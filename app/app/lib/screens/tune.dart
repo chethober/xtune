@@ -323,9 +323,10 @@ class _TunePageState extends State<TunePage> {
 
   Future<void> _deploy() async {
     final keep = selected.toList();
+    final scope = AppScope.of(context);
     try {
       await _awake(true);
-      final j = await AppScope.of(context).manage('manage.tune.deploy', widget.server, {
+      final j = await scope.manage('manage.tune.deploy', widget.server, {
         'id': job!['id'],
         'n': keep.isEmpty ? 3 : keep.length,
         'keep': keep,
@@ -559,10 +560,11 @@ class _TunePageState extends State<TunePage> {
           onPressed: _claiming
               ? null
               : () async {
+                  final nav = Navigator.of(context);
                   setState(() => _claiming = true);
                   await _claim();
                   if (mounted) setState(() => _claiming = false);
-                  if (mounted && error == null) Navigator.pop(context, true);
+                  if (mounted && error == null) nav.pop(true);
                 },
           icon: const Icon(Icons.power_settings_new_rounded),
           label: Text(T.s('tuneFirstDone')),
@@ -797,8 +799,8 @@ String friendly(Map<String, dynamic> r) {
   final fp = field('fp');
   final bits = <String>[
     family,
-    if (sni != null) sni,
-    if (fp != null) fp,
+    ?sni,
+    ?fp,
     if (key.contains('frag-')) T.s('tuneFrag'),
     if (key.contains(' ip=')) field('ip') ?? '',
   ].where((s) => s.isNotEmpty);
