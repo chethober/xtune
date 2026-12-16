@@ -52,7 +52,7 @@ void main() {
       } else {
         await t.tap(find.byType(LocationBar));
         await settle(t);
-        expect(find.byType(RouteMap), findsOneWidget, reason: 'the sheet has the map');
+        expect(find.byType(RouteMap), findsNWidgets(v == 'b' ? 2 : 1), reason: 'the sheet has the map (B has its own under it)');
         expect(find.byType(LocationRow), findsWidgets);
         await t.tap(find.text('DE'));
       }
