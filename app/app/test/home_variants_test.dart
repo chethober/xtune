@@ -11,8 +11,8 @@ import 'route_map_test.dart' show sub;
 import 'tune_page_test.dart' show loadFonts;
 import 'v13_test.dart' show TableCore, phone, settle;
 
-Future<AppState> open(WidgetTester t, String variant) async {
-  homeVariant = variant;
+Future<AppState> open(WidgetTester t, [String? variant]) async {
+  if (variant != null) homeVariant = variant;
   await phone(t);
   SharedPreferences.setMockInitialValues({});
   final s = AppState(TableCore({'net.rtt': (a) => {for (final h in a['hosts'] as List) h: 40}}))
@@ -31,7 +31,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     await loadFonts();
   });
-  tearDown(() => homeVariant = '');
+  tearDown(() => homeVariant = 'b');
 
   test('places group the configs by the country they exit in', () {
     final s = AppState(TableCore({}))..subs = [sub()];
@@ -39,6 +39,15 @@ void main() {
     expect(cc, {'NL', 'DE', 'FR', 'FI'}, reason: 'a config with no flag in its name has no place');
     expect(locationsOf(s).firstWhere((l) => l.cc == 'NL').pickId, 'a');
     expect(flagEmoji('de'), '🇩🇪');
+  });
+
+  testWidgets('the map-first home is the default', (t) async {
+    await open(t);
+    expect(homeVariant, 'b');
+    expect(find.byType(RouteMap), findsOneWidget);
+    expect(find.byType(LocationBar), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
   });
 
   for (final v in ['a', 'b', 'c']) {

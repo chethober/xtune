@@ -42,10 +42,11 @@ void main() async {
   DesktopTray.init(state);
 }
 
-/// Which home tab to show: 'a', 'b' or 'c' (see home_variants.dart), anything else the current home.
-/// Try one with `flutter run --dart-define=HOME_VARIANT=a`; tests set it directly.
+/// Which home tab to show: 'a', 'b' (the default) or 'c' (see home_variants.dart), and anything else,
+/// such as 'classic', the layout before 1.8.1. Try one with `flutter run --dart-define=HOME_VARIANT=a`;
+/// tests set it directly.
 @visibleForTesting
-String homeVariant = const String.fromEnvironment('HOME_VARIANT');
+String homeVariant = const String.fromEnvironment('HOME_VARIANT', defaultValue: 'b');
 
 String? _look;
 
