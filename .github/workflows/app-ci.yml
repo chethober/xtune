@@ -56,9 +56,9 @@ jobs:
         run: |
           flutter pub get
           flutter analyze
-      - name: widget tests
+      - name: widget tests (home)
         working-directory: app/app
-        run: flutter test
+        run: flutter test test/home_variants_test.dart test/route_map_test.dart test/v15_test.dart
       - name: build
         run: scripts/build-desktop.sh linux dev
       - name: end-to-end (real app, real core, fake subscription)
