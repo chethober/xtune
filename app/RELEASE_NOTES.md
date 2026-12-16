@@ -1,3 +1,8 @@
+**Home tab (preview)**
+- Pick where you exit from one place: the location row on Home opens a map and the list of places with their delays. Tap a place on the map to use its best config. "All configs" still opens the Configs tab.
+- The map shows the route of the config you picked even before you connect.
+- Three simpler home layouts to try with `--dart-define=HOME_VARIANT=a|b|c`; the current home stays the default.
+
 **Tuning from the phone**
 - A tune now works like the CLI: it screens every config, measures speed only for the ones that answer, and skips the rest of a family once a sample of it fails. The progress line is a real count and a time estimate.
 - Clean Cloudflare addresses are scanned from the phone, which is the network that matters, and the CDN and Worker are measured through the best few.

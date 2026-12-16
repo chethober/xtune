@@ -20,8 +20,20 @@ import 'world.dart';
 /// first: "🇮🇷→🇳🇱"). The first hop's delay is a TCP handshake to the address the config connects
 /// to; the rest is the config's whole delay less that, so it is an estimate (≈).
 class RouteMap extends StatefulWidget {
-  const RouteMap({super.key, required this.state});
+  const RouteMap({super.key, required this.state, this.height = 190, this.framed = true, this.showRoutes = true, this.onPickCountry});
   final AppState state;
+
+  /// The canvas's height.
+  final double height;
+
+  /// In a card with a title (the home screen's); false: the bare map, for a page or sheet that frames it.
+  final bool framed;
+
+  /// The rows under the map, one per route; false: the map alone.
+  final bool showRoutes;
+
+  /// Called with a country code when a place on the map is tapped; null: the map is not tappable.
+  final ValueChanged<String>? onPickCountry;
 
   @override
   State<RouteMap> createState() => _RouteMapState();
@@ -127,6 +139,23 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
     }
   }
 
+  /// A tap on the map: the place (an exit, not a relay) nearest to it, within a finger's width.
+  void _tap(Offset p, Size size, List<MapRoute> routes, MapRoute? active, String? home) {
+    final v = _layout(routes, active, home, size);
+    String? best;
+    var bestDistance = 30.0;
+    v.at.forEach((id, o) {
+      if (!id.startsWith('node:')) return;
+      final d = (o - p).distance;
+      if (d < bestDistance) {
+        bestDistance = d;
+        best = id.substring('node:'.length);
+      }
+    });
+    final cc = best;
+    if (cc != null) widget.onPickCountry?.call(cc);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
@@ -141,7 +170,61 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
       _flow.stop();
     }
     final home = (s.sub?.profile['country'] as String? ?? '').toUpperCase();
+    final homeCc = countryPlaces.containsKey(home) ? home : null;
     final shown = routes.take(4).toList();
+    // not connected, but a config is picked: draw where it will go
+    final pickedId = s.settings.selected;
+    final chosen = active != null || pickedId == null ? null : routes.where((r) => r.configs.any((c) => c.id == pickedId)).firstOrNull;
+    final mapRoutes = routes.take(12).toList();
+    final canvas = SizedBox(
+      height: widget.height,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final size = Size(box.maxWidth, widget.height);
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: widget.onPickCountry == null ? null : (d) => _tap(d.localPosition, size, mapRoutes, active, homeCc),
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _MapPainter(
+                  routes: mapRoutes,
+                  active: active,
+                  chosen: chosen,
+                  home: homeCc,
+                  rtt: _rtt,
+                  flow: _flow,
+                  palette: X.p,
+                  labelStyle: Type.badge,
+                  you: T.s('you'),
+                ),
+                size: Size.infinite,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    final rows = [
+      for (final r in shown)
+        _RouteRow(
+          route: r,
+          active: identical(r, active),
+          rtt: _rtt[r.host],
+          onTap: r.best == null && r.configs.isEmpty ? null : () => s.select((r.best ?? r.configs.first).id),
+        ),
+    ];
+    if (!widget.framed) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.l),
+            child: ColoredBox(color: X.glass, child: canvas),
+          ),
+          if (widget.showRoutes) ...rows,
+        ],
+      );
+    }
     return Glass(
       padding: EdgeInsets.zero,
       child: Column(
@@ -151,34 +234,8 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
             padding: const EdgeInsets.fromLTRB(Space.l, Space.l, Space.l, Space.s),
             child: Text(T.s('routeMap').toUpperCase(), style: Type.overline),
           ),
-          ClipRRect(
-            child: SizedBox(
-              height: 190,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _MapPainter(
-                    routes: routes.take(12).toList(),
-                    active: active,
-                    home: countryPlaces.containsKey(home) ? home : null,
-                    rtt: _rtt,
-                    flow: _flow,
-                    palette: X.p,
-                    labelStyle: Type.badge,
-                    you: T.s('you'),
-                  ),
-                  size: Size.infinite,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: Space.xs),
-          for (final r in shown)
-            _RouteRow(
-              route: r,
-              active: identical(r, active),
-              rtt: _rtt[r.host],
-              onTap: r.best == null && r.configs.isEmpty ? null : () => s.select((r.best ?? r.configs.first).id),
-            ),
+          ClipRRect(child: canvas),
+          if (widget.showRoutes) ...[const SizedBox(height: Space.xs), ...rows],
           const SizedBox(height: Space.s),
         ],
       ),
@@ -253,10 +310,73 @@ bool _isLand(int row, int col) {
   return (_land[row * 45 + (col >> 3)] >> (col & 7)) & 1 == 1;
 }
 
+/// Where the nodes are: geographically ((lon, lat) by id) and on a canvas of [size] (by id, and
+/// 'you'). Shared by the painter and by taps, so a tap lands on what was drawn.
+class _View {
+  _View(this.nodes, this.at, this.k, this.minX, this.maxY, this.w, this.h);
+  final Map<String, Offset> nodes;
+  final Map<String, Offset> at;
+  final double k, minX, maxY, w, h; // k: pixels per degree; the view's left, top and size in degrees
+
+  Offset px(Offset g) => Offset((g.dx - minX) * k, (maxY - g.dy) * k);
+}
+
+_View _layout(List<MapRoute> routes, MapRoute? active, String? home, Size size) {
+  // where everything is: (lon, lat); a node on top of another moves aside a little
+  final nodes = <String, Offset>{};
+  Offset geo(String cc) => Offset(_MapPainter.place(cc).$2, _MapPainter.place(cc).$1);
+  // the device: the subscription's home country, else beside the first entry
+  final firstEntry = (active ?? routes.first).countries.first;
+  final youAt = home != null ? geo(home) : geo(firstEntry) + const Offset(-14, -4);
+  for (final r in routes) {
+    for (var i = 0; i < r.countries.length; i++) {
+      final cc = r.countries[i];
+      final id = i == 0 && r.relay ? 'relay:$cc' : 'node:$cc';
+      nodes.putIfAbsent(id, () => geo(cc));
+    }
+  }
+
+  // the view: every node with a margin, at least 50 by 25 degrees, the box's own shape
+  final all = [youAt, ...nodes.values];
+  var minX = all.map((o) => o.dx).reduce(math.min) - 14, maxX = all.map((o) => o.dx).reduce(math.max) + 14;
+  var minY = all.map((o) => o.dy).reduce(math.min) - 7, maxY = all.map((o) => o.dy).reduce(math.max) + 9;
+  final aspect = size.width / size.height;
+  var w = math.max(maxX - minX, 50.0), h = math.max(maxY - minY, 25.0);
+  if (w / h > aspect) {
+    h = w / aspect;
+  } else {
+    w = h * aspect;
+  }
+  final cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  minX = cx - w / 2;
+  maxY = cy + h / 2;
+  final k = size.width / w; // pixels per degree
+  Offset px(Offset g) => Offset((g.dx - minX) * k, (maxY - g.dy) * k);
+
+  // on screen, a node too close to another (a relay in your own country) moves aside
+  final at = <String, Offset>{};
+  final placed = <Offset>[];
+  Offset apart(Offset p) {
+    var q = p;
+    for (var i = 0; i < 16 && placed.any((t) => (t - q).distance < 30); i++) {
+      final a = 0.5 + i * 0.85;
+      q = p + Offset(math.cos(a), math.sin(a)) * (32.0 + 10 * (i ~/ 7));
+    }
+    q = Offset(q.dx.clamp(10, size.width - 10), q.dy.clamp(22, size.height - 10));
+    placed.add(q);
+    return q;
+  }
+
+  at['you'] = apart(px(youAt));
+  nodes.forEach((id, g) => at[id] = apart(px(g)));
+  return _View(nodes, at, k, minX, maxY, w, h);
+}
+
 class _MapPainter extends CustomPainter {
   _MapPainter({
     required this.routes,
     required this.active,
+    required this.chosen,
     required this.home,
     required this.rtt,
     required this.flow,
@@ -266,6 +386,9 @@ class _MapPainter extends CustomPainter {
   }) : super(repaint: flow);
   final List<MapRoute> routes;
   final MapRoute? active;
+
+  /// The route of the config picked while not connected: drawn lit, without traffic.
+  final MapRoute? chosen;
   final String? home;
   final Map<String, int> rtt;
   final Animation<double> flow;
@@ -277,54 +400,12 @@ class _MapPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // where everything is: (lon, lat); a node on top of another moves aside a little
-    final nodes = <String, Offset>{};
-    Offset geo(String cc) => Offset(place(cc).$2, place(cc).$1);
-    // the device: the subscription's home country, else beside the first entry
-    final firstEntry = (active ?? routes.first).countries.first;
-    final youAt = home != null ? geo(home!) : geo(firstEntry) + const Offset(-14, -4);
-    for (final r in routes) {
-      for (var i = 0; i < r.countries.length; i++) {
-        final cc = r.countries[i];
-        final id = i == 0 && r.relay ? 'relay:$cc' : 'node:$cc';
-        nodes.putIfAbsent(id, () => geo(cc));
-      }
-    }
+    // where everything is, and where it falls on this canvas
+    final v = _layout(routes, active, home, size);
+    final nodes = v.nodes, at = v.at;
+    final k = v.k, minX = v.minX, maxY = v.maxY, w = v.w, h = v.h;
+    Offset px(Offset g) => v.px(g);
     String idOf(MapRoute r, int i) => i == 0 && r.relay ? 'relay:${r.countries[0]}' : 'node:${r.countries[i]}';
-
-    // the view: every node with a margin, at least 50 by 25 degrees, the box's own shape
-    final all = [youAt, ...nodes.values];
-    var minX = all.map((o) => o.dx).reduce(math.min) - 14, maxX = all.map((o) => o.dx).reduce(math.max) + 14;
-    var minY = all.map((o) => o.dy).reduce(math.min) - 7, maxY = all.map((o) => o.dy).reduce(math.max) + 9;
-    final aspect = size.width / size.height;
-    var w = math.max(maxX - minX, 50.0), h = math.max(maxY - minY, 25.0);
-    if (w / h > aspect) {
-      h = w / aspect;
-    } else {
-      w = h * aspect;
-    }
-    final cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-    minX = cx - w / 2;
-    maxY = cy + h / 2;
-    final k = size.width / w; // pixels per degree
-    Offset px(Offset g) => Offset((g.dx - minX) * k, (maxY - g.dy) * k);
-
-    // on screen, a node too close to another (a relay in your own country) moves aside
-    final at = <String, Offset>{};
-    final placed = <Offset>[];
-    Offset apart(Offset p) {
-      var q = p;
-      for (var i = 0; i < 16 && placed.any((t) => (t - q).distance < 30); i++) {
-        final a = 0.5 + i * 0.85;
-        q = p + Offset(math.cos(a), math.sin(a)) * (32.0 + 10 * (i ~/ 7));
-      }
-      q = Offset(q.dx.clamp(10, size.width - 10), q.dy.clamp(22, size.height - 10));
-      placed.add(q);
-      return q;
-    }
-
-    at['you'] = apart(px(youAt));
-    nodes.forEach((id, g) => at[id] = apart(px(g)));
 
     // land as dots, about 6 pixels apart
     final step = math.max(1, (6.5 / k).round());
@@ -349,16 +430,17 @@ class _MapPainter extends CustomPainter {
 
     // the routes: faint ones first, the one in use on top
     final pills = <(Offset, String)>[];
-    final ordered = [...routes.where((r) => !identical(r, active)), ?active];
+    final ordered = [...routes.where((r) => !identical(r, active) && !identical(r, chosen)), ?chosen, ?active];
     for (final r in ordered) {
       final on = identical(r, active);
+      final lit = on || identical(r, chosen);
       final dead = r.total == -1;
-      final color = on ? palette.accent : (dead ? palette.bad.withValues(alpha: 0.45) : palette.muted.withValues(alpha: 0.4));
+      final color = lit ? palette.accent : (dead ? palette.bad.withValues(alpha: 0.45) : palette.muted.withValues(alpha: 0.4));
       final pts = [at['you']!, for (var i = 0; i < r.countries.length; i++) at[idOf(r, i)]!];
       final paint = Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = on ? 2.4 : 1.2
+        ..strokeWidth = lit ? 2.4 : 1.2
         ..strokeCap = StrokeCap.round;
       final (first, rest) = hopDelays(r, rtt[r.host]);
       for (var i = 0; i + 1 < pts.length; i++) {
@@ -413,9 +495,10 @@ class _MapPainter extends CustomPainter {
       _label(canvas, p + Offset(0, -r - 14), label, color == palette.muted ? palette.text.withValues(alpha: 0.75) : color, size);
     }
 
+    final litRoute = active ?? chosen;
     final onNodes = <String>{
-      if (active != null)
-        for (var i = 0; i < active!.countries.length; i++) i == 0 && active!.relay ? 'relay:${active!.countries[0]}' : 'node:${active!.countries[i]}',
+      if (litRoute != null)
+        for (var i = 0; i < litRoute.countries.length; i++) idOf(litRoute, i),
     };
     nodes.forEach((id, _) {
       final relay = id.startsWith('relay:');
@@ -481,5 +564,11 @@ class _MapPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MapPainter old) =>
-      old.routes != routes || old.active != active || old.rtt != rtt || old.palette != palette || old.home != home || old.you != you;
+      old.routes != routes ||
+      old.active != active ||
+      old.chosen != chosen ||
+      old.rtt != rtt ||
+      old.palette != palette ||
+      old.home != home ||
+      old.you != you;
 }

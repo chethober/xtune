@@ -11,6 +11,7 @@ import 'screens/add_sub.dart';
 import 'screens/check.dart';
 import 'screens/configs.dart';
 import 'screens/home.dart';
+import 'screens/home_variants.dart';
 import 'screens/lock.dart';
 import 'screens/onboarding.dart';
 import 'screens/manage.dart';
@@ -195,7 +196,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final body = IndexedStack(
       index: index,
       children: [
-        HomeScreen(onOpenConfigs: () => go(1)),
+        // try a variant: flutter run --dart-define=HOME_VARIANT=a|b|c (none: the current home)
+        switch (const String.fromEnvironment('HOME_VARIANT')) {
+          'a' => HomeScreenA(onOpenConfigs: () => go(1)),
+          'b' => HomeScreenB(onOpenConfigs: () => go(1)),
+          'c' => HomeScreenC(onOpenConfigs: () => go(1)),
+          _ => HomeScreen(onOpenConfigs: () => go(1)),
+        },
         const ConfigsScreen(),
         const CheckScreen(),
         const LockGate(scope: 'manage', child: ManageScreen()),
