@@ -42,6 +42,12 @@ void main() async {
   DesktopTray.init(state);
 }
 
+/// Which home tab to show: 'a', 'b' (the default) or 'c' (see home_variants.dart), and anything else,
+/// such as 'classic', the layout before 1.8.1. Try one with `flutter run --dart-define=HOME_VARIANT=a`;
+/// tests set it directly.
+@visibleForTesting
+String homeVariant = const String.fromEnvironment('HOME_VARIANT', defaultValue: 'b');
+
 String? _look;
 
 /// Sets the palette and the language from the settings. Screens read colors and strings from
@@ -196,8 +202,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final body = IndexedStack(
       index: index,
       children: [
-        // try a variant: flutter run --dart-define=HOME_VARIANT=a|b|c (none: the current home)
-        switch (const String.fromEnvironment('HOME_VARIANT')) {
+        switch (homeVariant) {
           'a' => HomeScreenA(onOpenConfigs: () => go(1)),
           'b' => HomeScreenB(onOpenConfigs: () => go(1)),
           'c' => HomeScreenC(onOpenConfigs: () => go(1)),

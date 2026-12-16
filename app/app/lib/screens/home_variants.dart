@@ -228,8 +228,7 @@ List<Widget> _headerActions(AppState s) {
 }
 
 /// The big button and everything under it, for variant A (and B when no config says where it goes).
-List<Widget> _bigButtonBody(BuildContext context, AppState s, {required VoidCallback onAllConfigs, required double up, required double down, required bool captive, bool alertsFirstOnly = true}) {
-  final sub = s.sub!;
+List<Widget> _bigButtonBody(BuildContext context, AppState s, {required VoidCallback onAllConfigs, required double up, required double down}) {
   return [
     const SizedBox(height: Space.xl),
     Center(
@@ -245,9 +244,20 @@ List<Widget> _bigButtonBody(BuildContext context, AppState s, {required VoidCall
     const SizedBox(height: Space.xl),
     LocationBar(state: s, onAllConfigs: onAllConfigs),
     if (s.connected) ...[const SizedBox(height: Space.m), SpeedLine(down: down, up: up)],
+  ];
+}
+
+/// What goes beside the column on wide screens and under it on phones: usage, the network if
+/// [network], and the most urgent banner. Giving the page a side also gives it the same wide frame
+/// as every other tab (without one it would be a narrow column in the middle).
+List<Widget> _sidePane(BuildContext context, AppState s, {required bool captive, bool network = false}) {
+  final sub = s.sub;
+  if (sub == null) return const [];
+  return [
     const SizedBox(height: Space.s),
     UsageLine(state: s, sub: sub),
-    ...homeAlerts(context, s, captive: captive, first: alertsFirstOnly),
+    if (network) NetworkLine(state: s),
+    ...homeAlerts(context, s, captive: captive, first: true),
   ];
 }
 
@@ -269,10 +279,11 @@ class _HomeScreenAState extends State<HomeScreenA> with HomeTelemetry<HomeScreen
       title: 'xtune',
       leading: Text('xtune', style: Type.wordmark),
       actions: _headerActions(s),
+      side: _sidePane(context, s, captive: captive),
       children: [
         NetworkLine(state: s),
         if (sub == null) ...[const SizedBox(height: 48), HomeEmptyState(onAdd: () => showAddSub(context))] else
-          ..._bigButtonBody(context, s, onAllConfigs: widget.onOpenConfigs, up: upRate, down: downRate, captive: captive),
+          ..._bigButtonBody(context, s, onAllConfigs: widget.onOpenConfigs, up: upRate, down: downRate),
       ],
     );
   }
@@ -300,10 +311,11 @@ class _HomeScreenBState extends State<HomeScreenB> with HomeTelemetry<HomeScreen
       title: 'xtune',
       leading: Text('xtune', style: Type.wordmark),
       actions: _headerActions(s),
+      side: _sidePane(context, s, captive: captive, network: true),
       children: [
         if (sub == null) ...[const SizedBox(height: 48), HomeEmptyState(onAdd: () => showAddSub(context))]
         else if (!hasMap)
-          ..._bigButtonBody(context, s, onAllConfigs: widget.onOpenConfigs, up: upRate, down: downRate, captive: captive)
+          ..._bigButtonBody(context, s, onAllConfigs: widget.onOpenConfigs, up: upRate, down: downRate)
         else ...[
           // the map is the page; the button sits on its lower corner (the box is as tall as both,
           // so the part of the button below the map still takes taps)
@@ -326,10 +338,6 @@ class _HomeScreenBState extends State<HomeScreenB> with HomeTelemetry<HomeScreen
           const SizedBox(height: Space.m),
           LocationBar(state: s, onAllConfigs: widget.onOpenConfigs),
           if (s.connected) ...[const SizedBox(height: Space.m), SpeedLine(down: downRate, up: upRate)],
-          const SizedBox(height: Space.s),
-          UsageLine(state: s, sub: sub),
-          NetworkLine(state: s),
-          ...homeAlerts(context, s, captive: captive, first: true),
         ],
       ],
     );
@@ -384,6 +392,7 @@ class _HomeScreenCState extends State<HomeScreenC> with HomeTelemetry<HomeScreen
       title: 'xtune',
       leading: Text('xtune', style: Type.wordmark),
       actions: _headerActions(s),
+      side: _sidePane(context, s, captive: captive),
       children: [
         NetworkLine(state: s),
         if (sub == null) ...[const SizedBox(height: 48), HomeEmptyState(onAdd: () => showAddSub(context))]
@@ -412,9 +421,6 @@ class _HomeScreenCState extends State<HomeScreenC> with HomeTelemetry<HomeScreen
               ),
             ],
           ),
-          const SizedBox(height: Space.s),
-          UsageLine(state: s, sub: sub),
-          ...homeAlerts(context, s, captive: captive),
         ],
       ],
     );
