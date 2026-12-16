@@ -44,7 +44,10 @@ void main() {
     expect(countriesIn('🇽🇽 nowhere'), isEmpty, reason: 'not a country the map knows');
   });
 
+  tearDown(() => homeVariant = 'b');
+
   testWidgets('home: the route map shows each hop and its delay', (t) async {
+    homeVariant = 'classic'; // the card with a row per route is the classic home's
     await phone(t);
     SharedPreferences.setMockInitialValues({});
     final core = TableCore({

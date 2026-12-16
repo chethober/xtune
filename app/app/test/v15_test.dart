@@ -170,7 +170,7 @@ void main() {
   testWidgets('phone: every tab is one column', (t) async {
     await phone(t);
     final (s, _) = await app(t);
-    expect(t.getTopLeft(find.byType(RouteMap)).dy, greaterThan(t.getBottomLeft(find.byType(PowerButton)).dy), reason: 'under the button');
+    expect(t.getBottomLeft(find.byType(PowerButton)).dy, greaterThan(t.getBottomLeft(find.byType(RouteMap)).dy), reason: 'the button hangs over the map\'s lower edge');
     await t.drag(find.byType(Scrollable).first, const Offset(0, -560));
     await settle(t);
     await shot('route');
@@ -197,7 +197,7 @@ void main() {
     double x(Finder f) => t.getTopLeft(f.first).dx;
 
     expect(x(find.text('xtune')), left);
-    expect(x(find.byType(RouteMap)), greaterThan(t.getTopRight(find.byType(PowerButton)).dx), reason: 'the route beside the button');
+    expect(t.getSize(find.byType(RouteMap)).width, greaterThan(500), reason: 'the map takes the frame');
     await shot('wide-home');
 
     await tab(t, 'Configs');
