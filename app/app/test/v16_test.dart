@@ -172,11 +172,10 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('community: browse from Configs, join, and it is the subscription in use', (t) async {
+  testWidgets('community: browse from Home, join, and it is the subscription in use', (t) async {
     await phone(t);
     final (s, core) = await app(t);
-    await tab(t, 'Configs');
-    await t.tap(find.text('Community VPNs'));
+    await t.tap(find.byTooltip('Community VPNs').first);
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await settle(t);
     expect(find.byType(CommunityPage), findsOneWidget);

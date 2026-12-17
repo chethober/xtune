@@ -116,9 +116,10 @@ void main() {
     await tester.pump(const Duration(seconds: 3)); // health checks, speed
     await shot(tester, '02-home-connected');
 
-    await tester.tap(find.text('Configs').first);
-    await settle(tester);
+    // configs are now listed directly on Home below the horizontal country strip
+    await reveal(tester, find.text('REALITY · XHTTP'));
     expect(find.text('REALITY · XHTTP'), findsOneWidget);
+    await reveal(tester, find.text('Telegram proxy'));
     expect(find.text('Telegram proxy'), findsOneWidget);
     await shot(tester, '03-configs');
 
@@ -134,9 +135,10 @@ void main() {
     await settle(tester);
     await shot(tester, '06-manage-empty');
 
-    // 1.1: a single config's speed test, from its sheet
-    await tester.tap(find.text('Configs').first);
+    // 1.1: a single config's speed test, from its sheet on Home
+    await tester.tap(find.text('Home').first);
     await settle(tester);
+    await reveal(tester, find.text('Hysteria2'));
     await tester.longPress(find.text('Hysteria2').first);
     await settle(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Test'));

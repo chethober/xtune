@@ -9,9 +9,7 @@ import 'core/core_client.dart';
 import 'core/desktop_tray.dart';
 import 'screens/add_sub.dart';
 import 'screens/check.dart';
-import 'screens/configs.dart';
 import 'screens/home.dart';
-import 'screens/home_variants.dart';
 import 'screens/lock.dart';
 import 'screens/onboarding.dart';
 import 'screens/manage.dart';
@@ -41,12 +39,6 @@ void main() async {
   runApp(XtuneApp(state: state));
   DesktopTray.init(state);
 }
-
-/// Which home tab to show: 'a', 'b' (the default) or 'c' (see home_variants.dart), and anything else,
-/// such as 'classic', the layout before 1.8.1. Try one with `flutter run --dart-define=HOME_VARIANT=a`;
-/// tests set it directly.
-@visibleForTesting
-String homeVariant = const String.fromEnvironment('HOME_VARIANT', defaultValue: 'b');
 
 String? _look;
 
@@ -155,7 +147,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Future<void> _openLink(String? link) async {
     if (link == null || !link.startsWith('xtune://') || !mounted) return;
     if (link.startsWith('xtune://manage')) {
-      go(3); // the server widget
+      go(2); // the server widget
       return;
     }
     if (link.startsWith('xtune://connect')) {
@@ -192,7 +184,6 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final tabs = [
       TabItem(Icons.shield_outlined, T.s('home')),
-      TabItem(Icons.list_rounded, T.s('configs')),
       TabItem(Icons.monitor_heart_outlined, T.s('check')),
       TabItem(Icons.dns_outlined, T.s('manage')),
       TabItem(Icons.tune_rounded, T.s('settings')),
@@ -201,17 +192,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     // centred column, or on wide windows a column with a side pane beside it
     final body = IndexedStack(
       index: index,
-      children: [
-        switch (homeVariant) {
-          'a' => HomeScreenA(onOpenConfigs: () => go(1)),
-          'b' => HomeScreenB(onOpenConfigs: () => go(1)),
-          'c' => HomeScreenC(onOpenConfigs: () => go(1)),
-          _ => HomeScreen(onOpenConfigs: () => go(1)),
-        },
-        const ConfigsScreen(),
-        const CheckScreen(),
-        const LockGate(scope: 'manage', child: ManageScreen()),
-        const SettingsScreen(),
+      children: const [
+        HomeScreen(),
+        CheckScreen(),
+        LockGate(scope: 'manage', child: ManageScreen()),
+        SettingsScreen(),
       ],
     );
     return Scaffold(

@@ -44,10 +44,7 @@ void main() {
     expect(countriesIn('🇽🇽 nowhere'), isEmpty, reason: 'not a country the map knows');
   });
 
-  tearDown(() => homeVariant = 'b');
-
-  testWidgets('home: the route map shows each hop and its delay', (t) async {
-    homeVariant = 'classic'; // the card with a row per route is the classic home's
+  testWidgets('route map: shows each hop and its delay', (t) async {
     await phone(t);
     SharedPreferences.setMockInitialValues({});
     final core = TableCore({
@@ -68,7 +65,25 @@ void main() {
         ],
       };
     await t.runAsync(s.openPrefsForTest);
-    await t.pumpWidget(XtuneApp(state: s));
+    await t.pumpWidget(
+      AppScope(
+        state: s,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: appTheme(),
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Backdrop(
+              child: SafeArea(
+                child: SingleChildScrollView(
+                  child: RouteMap(state: s, framed: true, showRoutes: true),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     await settle(t);
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
     await settle(t);
@@ -79,13 +94,6 @@ void main() {
     expect(find.text('64 + ≈26 = 90 ms'), findsOneWidget);
     expect(find.text('—'), findsWidgets, reason: 'a route that does not work');
     if (shots) await expectLater(find.byType(MaterialApp), matchesGoldenFile('shots/route-map.png'));
-    // tapping a route picks its config
-    await t.drag(find.byType(Scrollable).first, const Offset(0, -418));
-    await settle(t);
-    if (shots) {
-      await expectLater(find.byType(RouteMap), matchesGoldenFile('shots/route-map-card.png'));
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('shots/route.png'));
-    }
     await t.tap(find.text('64 + ≈26 = 90 ms'));
     await t.pump();
     expect(s.settings.selected, 'b');
