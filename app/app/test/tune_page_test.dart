@@ -133,6 +133,8 @@ void main() {
     expect(find.text('2 OF 3 GOT THROUGH'), findsOneWidget);
     if (Platform.environment['SHOTS'] != null) await expectLater(find.byType(TunePage), matchesGoldenFile('shots/tune-measured.png'));
     await t.dragUntilVisible(find.text('Deploy'), find.byType(Scrollable).first, const Offset(0, -300));
+    await t.ensureVisible(find.text('Deploy'));
+    await t.pump();
     await t.tap(find.text('Deploy'));
     await t.pump();
     final dep = core.calls['manage.tune.deploy']!;
@@ -163,7 +165,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 16));
     final bar = t.getRect(find.byType(FloatingTabBar));
     final pill = t.getRect(find.descendant(of: find.byType(FloatingTabBar), matching: find.byType(FractionallySizedBox)).last);
-    expect(pill.center.dx, closeTo(bar.left + 22 + (bar.width - 44) * 0.9, 2), reason: 'Settings is the fifth slot: the pill is there at once');
+    expect(pill.center.dx, closeTo(bar.left + 22 + (bar.width - 44) * 0.875, 2), reason: 'Settings is the fourth slot: the pill is there at once');
     await t.dragUntilVisible(find.text('Accent'), find.byType(Scrollable).first, const Offset(0, -200));
     await t.pump(const Duration(milliseconds: 300));
     final accent = t.getRect(find.text('Accent'));
