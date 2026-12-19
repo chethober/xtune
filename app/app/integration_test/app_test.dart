@@ -2,7 +2,7 @@
 // send traffic through it, run the on-device check. Needs a subscription server:
 //
 //   (cd core && go run ./cmd/devsub) &
-//   XTUNE_CORE=/path/to/xtune-core XTUNE_SHOTS=/tmp/shots flutter test integration_test -d linux
+//   XTUNE_CORE=/path/to/xtune-core XTUNE_INTEGRATION_TEST=1 XTUNE_SHOTS=/tmp/shots flutter test integration_test -d linux
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -54,7 +54,8 @@ Future<void> waitFor(WidgetTester tester, Finder f, {int seconds = 30}) async {
     await tester.pump(const Duration(milliseconds: 200));
     if (f.evaluate().isNotEmpty) return;
   }
-  fail('timed out waiting for $f');
+  final visible = find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().take(24).join(' | ');
+  fail('timed out waiting for $f; visible text: $visible');
 }
 
 Future<String> getThroughProxy(WidgetTester tester) async {
