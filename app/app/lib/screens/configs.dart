@@ -12,153 +12,168 @@ import '../state/app_state.dart';
 import '../state/models.dart';
 import '../ui/glass.dart';
 import '../ui/i18n.dart';
+import '../ui/route_map.dart';
 import 'add_sub.dart';
 import 'community.dart';
 import 'options.dart';
 
-class ConfigsScreen extends StatefulWidget {
-  const ConfigsScreen({super.key});
-  @override
-  State<ConfigsScreen> createState() => _ConfigsScreenState();
-}
-
 /// What the list knows about one config: how it is doing here and how fast it answered.
-class _Row {
-  _Row(this.c, this.state, this.ms, this.order);
+class ConfigRowData {
+  ConfigRowData(this.c, this.state, this.ms, this.order);
   final Config c;
-  final String state; // ok | warn | bad | ext | unknown
+  final String state; // ok | warn | bad | ext | unknown | testing
   final int? ms;
   final int order; // the server's order: best first for this network
 }
 
-class _ConfigsScreenState extends State<ConfigsScreen> {
-  int filter = 0;
-  String? focus; // wide screens: the config shown beside the list
-  static const groups = ['', 'Xray', 'VPN', 'Tunnels'];
-  static const sorts = ['recommended', 'latency', 'name', 'type'];
+const configGroups = ['', 'Xray', 'VPN', 'Tunnels'];
+const configSorts = ['recommended', 'latency', 'name', 'type'];
 
-  List<_Row> _rows(AppState s) {
-    final all = s.sub?.allConfigs ?? [];
-    // filters: all, Xray, VPN, Tunnels, starred, hidden
-    final configs = filter == 5 ? all.where((c) => c.hidden).toList() : all.where((c) => !c.hidden).toList();
-    final checked = <String, Map<String, dynamic>>{};
-    if (s.check != null && s.checkSubId == s.sub?.id) {
-      for (final r in (s.check!['results'] as List? ?? [])) {
-        final m = Map<String, dynamic>.from(r as Map);
-        if (m['state'] != 'testing') checked[m['id'] as String] = m;
-      }
+/// Computes the filtered and sorted config rows for the active subscription.
+List<ConfigRowData> buildConfigRows(AppState s, {required int filter, String? countryFilter}) {
+  final all = s.sub?.allConfigs ?? [];
+  // filters: all, Xray, VPN, Tunnels, starred, hidden
+  final configs = filter == 5 ? all.where((c) => c.hidden).toList() : all.where((c) => !c.hidden).toList();
+  final checked = <String, Map<String, dynamic>>{};
+  if (s.check != null && s.checkSubId == s.sub?.id) {
+    for (final r in (s.check!['results'] as List? ?? [])) {
+      final m = Map<String, dynamic>.from(r as Map);
+      if (m['state'] != 'testing') checked[m['id'] as String] = m;
     }
-    final rows = <_Row>[];
-    for (var i = 0; i < configs.length; i++) {
-      final c = configs[i];
-      if (filter >= 1 && filter <= 3 && c.group != groups[filter]) continue;
-      if (filter == 4 && !c.star) continue;
-      var state = 'unknown';
-      int? ms;
-      final delay = s.connected ? s.delayOf(c.id) : null;
-      final sp = s.speed[c.id];
-      final r = sp != null && sp['state'] != 'testing' ? sp : checked[c.id];
-      if (c.handoff) {
-        state = 'ext';
-      } else if (delay != null) {
-        state = delay < 0 ? 'bad' : 'ok';
-        ms = delay < 0 ? null : delay;
-      } else if (r != null) {
-        state = switch (r['state']) {
-          'ok' => 'ok',
-          'blocked' => 'bad',
-          _ => 'warn',
-        };
-        final w = (r['warmMs'] as num?)?.toInt() ?? -1;
-        ms = w > 0 ? w : null;
-      }
-      if (sp?['state'] == 'testing') state = 'testing';
-      rows.add(_Row(c, state, ms, i));
-    }
-    int rank(_Row r) => switch (r.state) {
-      'ok' => 0,
-      'warn' => 1,
-      'unknown' => 2,
-      'ext' => 3,
-      _ => 4,
-    };
-    // starred first, then the chosen order
-    rows.sort((a, b) => (a.c.star ? 0 : 1).compareTo(b.c.star ? 0 : 1));
-    switch (s.settings.sort) {
-      case 'latency':
-        rows.sort((a, b) {
-          final x = rank(a).compareTo(rank(b));
-          if (x != 0) return x;
-          return (a.ms ?? 1 << 30).compareTo(b.ms ?? 1 << 30);
-        });
-      case 'name':
-        rows.sort((a, b) => a.c.name.toLowerCase().compareTo(b.c.name.toLowerCase()));
-      case 'type':
-        rows.sort((a, b) {
-          final x = groups.indexOf(a.c.group).compareTo(groups.indexOf(b.c.group));
-          return x != 0 ? x : a.c.label.compareTo(b.c.label);
-        });
-    }
-    return rows;
   }
+  final rows = <ConfigRowData>[];
+  for (var i = 0; i < configs.length; i++) {
+    final c = configs[i];
+    if (countryFilter != null) {
+      var cs = countriesIn(c.name);
+      if (cs.isEmpty) cs = countriesIn(c.serverName);
+      if (cs.isEmpty || cs.last != countryFilter) continue;
+    }
+    if (filter >= 1 && filter <= 3 && c.group != configGroups[filter]) continue;
+    if (filter == 4 && !c.star) continue;
+    var state = 'unknown';
+    int? ms;
+    final delay = s.connected ? s.delayOf(c.id) : null;
+    final sp = s.speed[c.id];
+    final r = sp != null && sp['state'] != 'testing' ? sp : checked[c.id];
+    if (c.handoff) {
+      state = 'ext';
+    } else if (delay != null) {
+      state = delay < 0 ? 'bad' : 'ok';
+      ms = delay < 0 ? null : delay;
+    } else if (r != null) {
+      state = switch (r['state']) {
+        'ok' => 'ok',
+        'blocked' => 'bad',
+        _ => 'warn',
+      };
+      final w = (r['warmMs'] as num?)?.toInt() ?? -1;
+      ms = w > 0 ? w : null;
+    }
+    if (sp?['state'] == 'testing') state = 'testing';
+    rows.add(ConfigRowData(c, state, ms, i));
+  }
+  int rank(ConfigRowData r) => switch (r.state) {
+    'ok' => 0,
+    'warn' => 1,
+    'unknown' => 2,
+    'ext' => 3,
+    _ => 4,
+  };
+  // starred first, then the chosen order
+  rows.sort((a, b) => (a.c.star ? 0 : 1).compareTo(b.c.star ? 0 : 1));
+  switch (s.settings.sort) {
+    case 'latency':
+      rows.sort((a, b) {
+        final x = rank(a).compareTo(rank(b));
+        if (x != 0) return x;
+        return (a.ms ?? 1 << 30).compareTo(b.ms ?? 1 << 30);
+      });
+    case 'name':
+      rows.sort((a, b) => a.c.name.toLowerCase().compareTo(b.c.name.toLowerCase()));
+    case 'type':
+      rows.sort((a, b) {
+        final x = configGroups.indexOf(a.c.group).compareTo(configGroups.indexOf(b.c.group));
+        return x != 0 ? x : a.c.label.compareTo(b.c.label);
+      });
+  }
+  return rows;
+}
+
+/// The vertical list of available configs on Home, with protocol filters, sort, auto pool,
+/// community browser, add subscription, tap-to-select, and long-press/button details.
+class ConfigListSection extends StatelessWidget {
+  const ConfigListSection({
+    super.key,
+    required this.state,
+    required this.filter,
+    required this.countryFilter,
+    required this.onFilterChanged,
+    required this.onClearCountry,
+    required this.onFocusConfig,
+  });
+
+  final AppState state;
+  final int filter;
+  final String? countryFilter;
+  final ValueChanged<int> onFilterChanged;
+  final VoidCallback onClearCountry;
+  final ValueChanged<String> onFocusConfig;
 
   @override
   Widget build(BuildContext context) {
-    final s = AppScope.of(context);
+    final s = state;
     final sub = s.sub;
-    final rows = _rows(s);
-    // wide: the details of the config tapped (or the one in use) beside the list
-    final wide = twoPane(context);
-    final all = sub?.allConfigs ?? [];
-    final shown = !wide
-        ? null
-        : all.where((c) => c.id == focus).firstOrNull ?? s.activeConfig ?? all.where((c) => c.id == s.settings.selected).firstOrNull;
-    return XPage(
-      title: T.s('configs'),
-      subtitle: sub == null
-          ? null
-          : [
-              if (sub.network != null) T.s('rankedFor', {'net': sub.network!}),
-              T.s('updated', {'when': _ago(sub.fetched)}),
-            ].join(' · '),
-      onRefresh: () async {
-        if (sub == null) return;
-        try {
-          await s.refreshSub(sub);
-        } catch (e) {
-          if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-        }
-      },
-      actions: [
-        XMenuButton<String>(
-          tooltip: T.s('sort'),
-          icon: Icons.sort_rounded,
-          selected: s.settings.sort,
-          onSelected: (v) => s.updateSettings((x) => x.sort = v),
-          items: [for (final k in sorts) XMenuItem(k, T.s('sort${k[0].toUpperCase()}${k.substring(1)}'))],
-        ),
-        if (sub != null) RoundIconButton(icon: Icons.low_priority_rounded, tooltip: T.s('autoPool'), onPressed: () => _editPool(context)),
-        RoundIconButton(icon: Icons.public_rounded, tooltip: T.s('communityBrowse'), onPressed: () => openCommunity(context)),
-        RoundIconButton(icon: Icons.add_rounded, tooltip: T.s('addSub'), filled: true, onPressed: () => showAddSub(context)),
-      ],
-      side: [
-        if (wide)
-          shown == null
-              ? Glass(child: Text(T.s('pickToSee'), style: Type.secondary))
-              : Glass(
-                  child: StatefulBuilder(
-                    builder: (ctx, setPane) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(shown.name, style: Type.title),
-                        const SizedBox(height: Space.s),
-                        configDetails(context, shown, setPane, close: () => setState(() => focus = null), alive: () => mounted),
-                      ],
-                    ),
-                  ),
-                ),
-      ],
+    if (sub == null) return const SizedBox.shrink();
+    final rows = buildConfigRows(s, filter: filter, countryFilter: countryFilter);
+    final hiddenCount = sub.allConfigs.where((c) => c.hidden).length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Padding(
+          padding: const EdgeInsets.only(top: Space.m, bottom: Space.s),
+          child: Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        (countryFilter == null ? T.s('configs') : '${T.s('configs')} · $countryFilter').toUpperCase(),
+                        style: Type.overline,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: Space.xs),
+                    Text('(${rows.length})', style: Type.caption),
+                    if (countryFilter != null) ...[
+                      const SizedBox(width: Space.s),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: onClearCountry,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Text(T.s('all'), style: Type.caption.copyWith(color: X.accent, fontWeight: FontWeight.w600)),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              XMenuButton<String>(
+                tooltip: T.s('sort'),
+                icon: Icons.sort_rounded,
+                selected: s.settings.sort,
+                onSelected: (v) => s.updateSettings((x) => x.sort = v),
+                items: [for (final k in configSorts) XMenuItem(k, T.s('sort${k[0].toUpperCase()}${k.substring(1)}'))],
+              ),
+              RoundIconButton(icon: Icons.low_priority_rounded, tooltip: T.s('autoPool'), onPressed: () => editAutoPool(context)),
+              RoundIconButton(icon: Icons.public_rounded, tooltip: T.s('communityBrowse'), onPressed: () => openCommunity(context)),
+              RoundIconButton(icon: Icons.add_rounded, tooltip: T.s('addSub'), onPressed: () => showAddSub(context)),
+            ],
+          ),
+        ),
         Pills(
           labels: [
             T.s('all'),
@@ -166,49 +181,17 @@ class _ConfigsScreenState extends State<ConfigsScreen> {
             'VPN',
             'Tunnels',
             '★ ${T.s('starred')}',
-            if ((sub?.allConfigs ?? []).any((c) => c.hidden)) T.s('hiddenN', {'n': sub!.allConfigs.where((c) => c.hidden).length}),
+            if (hiddenCount > 0) T.s('hiddenN', {'n': hiddenCount}),
           ],
           selected: filter,
-          onSelect: (i) => setState(() => filter = i),
+          onSelect: onFilterChanged,
         ),
-        const SizedBox(height: Space.m),
-        // the community's VPNs: pick one, and it becomes a subscription here
-        Glass(
-          onTap: () => openCommunity(context),
-          padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.m),
-          child: Row(
-            children: [
-              Icon(Icons.public_rounded, color: X.accent),
-              const SizedBox(width: Space.m),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(T.s('communityBrowse'), style: Type.bodyStrong),
-                    Text(T.s('communityBrowseHint'), style: Type.caption),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right_rounded, color: X.muted),
-            ],
-          ),
-        ),
-        const SizedBox(height: Space.m),
-        if (sub != null)
-          _ConfigRow(
-            title: T.s('auto'),
-            meta: sub.pool.isEmpty ? T.s('bestHere') : T.s('poolOf', {'n': sub.pool.length}),
-            trailing: '',
-            engine: '',
-            dot: X.accent,
-            selected: s.settings.selected == null,
-            onTap: () => s.select(null),
-          ),
+        const SizedBox(height: Space.s),
         for (final r in rows)
           Padding(
             key: ValueKey(r.c.id),
             padding: const EdgeInsets.only(top: Space.s),
-            child: _ConfigRow(
+            child: ConfigRowCard(
               title: r.c.star ? '★ ${r.c.name}' : r.c.name,
               meta: switch (r.state) {
                 'testing' => '${r.c.label} · ${T.s('speedTesting')}',
@@ -225,11 +208,13 @@ class _ConfigsScreenState extends State<ConfigsScreen> {
               engine: r.c.engineLabel,
               dot: X.status(r.state),
               selected: s.settings.selected == r.c.id,
+              active: s.connected && s.activeConfig?.id == r.c.id,
               onTap: () {
-                if (twoPane(context)) setState(() => focus = r.c.id);
-                r.c.handoff ? _handoff(context, r.c) : s.select(r.c.id);
+                if (twoPane(context)) onFocusConfig(r.c.id);
+                r.c.handoff ? handoffConfig(context, r.c) : s.select(r.c.id);
               },
-              onLongPress: () => twoPane(context) ? setState(() => focus = r.c.id) : _details(context, r.c),
+              onLongPress: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
+              onMore: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
             ),
           ),
       ],
@@ -237,33 +222,30 @@ class _ConfigsScreenState extends State<ConfigsScreen> {
   }
 }
 
-String _ago(DateTime t) {
-  final d = DateTime.now().difference(t);
-  if (d.inMinutes < 1) return T.rtl ? 'همین الان' : 'just now';
-  if (d.inHours < 1) return T.rtl ? '${d.inMinutes} دقیقه پیش' : '${d.inMinutes} min ago';
-  if (d.inDays < 1) return T.rtl ? '${d.inHours} ساعت پیش' : '${d.inHours} h ago';
-  return T.rtl ? '${d.inDays} روز پیش' : '${d.inDays} d ago';
-}
-
-class _ConfigRow extends StatelessWidget {
-  const _ConfigRow({
+class ConfigRowCard extends StatelessWidget {
+  const ConfigRowCard({
+    super.key,
     required this.title,
     required this.meta,
     required this.trailing,
     required this.engine,
     required this.dot,
     required this.selected,
+    this.active = false,
     required this.onTap,
     this.onLongPress,
+    this.onMore,
   });
   final String title, meta, trailing, engine;
   final Color dot;
-  final bool selected;
+  final bool selected, active;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onMore;
 
   @override
   Widget build(BuildContext context) {
+    final highlighted = selected || active;
     return Semantics(
       selected: selected,
       button: true,
@@ -274,8 +256,8 @@ class _ConfigRow extends StatelessWidget {
           child: Glass(
             radius: Radii.l,
             padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.m),
-            color: selected ? X.accent.withValues(alpha: 0.14) : null,
-            border: selected ? X.accent.withValues(alpha: 0.45) : null,
+            color: highlighted ? X.accent.withValues(alpha: selected ? 0.14 : 0.08) : null,
+            border: highlighted ? X.accent.withValues(alpha: selected ? 0.5 : 0.3) : null,
             onTap: onTap,
             child: Row(
               children: [
@@ -299,6 +281,17 @@ class _ConfigRow extends StatelessWidget {
                     if (engine.isNotEmpty) ...[const SizedBox(height: 3), Text(engine, style: Type.caption)],
                   ],
                 ),
+                if (onMore != null) ...[
+                  const SizedBox(width: Space.xs),
+                  IconButton(
+                    icon: Icon(Icons.more_vert_rounded, size: 18, color: X.muted),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    visualDensity: VisualDensity.compact,
+                    tooltip: T.s('more'),
+                    onPressed: onMore,
+                  ),
+                ],
               ],
             ),
           ),
@@ -309,7 +302,7 @@ class _ConfigRow extends StatelessWidget {
 }
 
 /// Configs another app runs: Telegram opens its proxy link; VPN profiles are saved and shared.
-Future<void> _handoff(BuildContext context, Config c) async {
+Future<void> handoffConfig(BuildContext context, Config c) async {
   if (c.kind == 'mtproto' && c.link.isNotEmpty) {
     if (!await launchUrl(Uri.parse(c.link), mode: LaunchMode.externalApplication)) {
       await Clipboard.setData(ClipboardData(text: c.link));
@@ -326,7 +319,7 @@ Future<void> _handoff(BuildContext context, Config c) async {
 }
 
 /// A config's sheet: speed test, star, rename, its own tweaks, hide, and its link as a QR code.
-void _details(BuildContext context, Config c) {
+void showConfigDetails(BuildContext context, Config c) {
   showXSheet<void>(
     context,
     title: c.name,
@@ -483,7 +476,7 @@ String _speedText(Map<String, dynamic> r) {
 }
 
 /// The Auto pool: which configs Auto may use, in priority order (the first is the fallback).
-Future<void> _editPool(BuildContext context) async {
+Future<void> editAutoPool(BuildContext context) async {
   final s = AppScope.of(context);
   final sub = s.sub;
   if (sub == null) return;

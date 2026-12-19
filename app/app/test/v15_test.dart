@@ -6,6 +6,7 @@ import 'package:xtune_client/main.dart';
 import 'package:xtune_client/screens/tune.dart';
 import 'package:xtune_client/state/app_state.dart';
 import 'package:xtune_client/state/models.dart';
+import 'package:xtune_client/ui/locations.dart';
 import 'package:xtune_client/ui/power_button.dart';
 import 'package:xtune_client/ui/route_map.dart';
 
@@ -170,14 +171,21 @@ void main() {
   testWidgets('phone: every tab is one column', (t) async {
     await phone(t);
     final (s, _) = await app(t);
-    expect(t.getBottomLeft(find.byType(PowerButton)).dy, greaterThan(t.getBottomLeft(find.byType(RouteMap)).dy), reason: 'the button hangs over the map\'s lower edge');
+    expect(
+      t.getTopLeft(find.byType(PowerButton)).dy,
+      greaterThan(t.getBottomLeft(find.byType(RouteMap)).dy),
+      reason: 'the dashboard card sits below the map',
+    );
+    expect(
+      t.getTopLeft(find.byType(CountryStrip)).dy,
+      greaterThan(t.getBottomLeft(find.byType(PowerButton)).dy),
+      reason: 'the horizontal country strip sits below the dashboard card',
+    );
     await t.drag(find.byType(Scrollable).first, const Offset(0, -560));
     await settle(t);
     await shot('route');
     await t.drag(find.byType(Scrollable).first, const Offset(0, 560));
     await settle(t);
-    await tab(t, 'Configs');
-    await shot('configs');
     await tab(t, 'Check');
     await shot('check');
     await tab(t, 'Settings');
@@ -198,12 +206,8 @@ void main() {
 
     expect(x(find.text('xtune')), left);
     expect(t.getSize(find.byType(RouteMap)).width, greaterThan(500), reason: 'the map takes the frame');
-    await shot('wide-home');
-
-    await tab(t, 'Configs');
-    expect(x(find.text('Configs')), left);
-    await shot('wide-configs');
     expect(find.text('Test'), findsOneWidget, reason: 'the config in use, in the side pane');
+    await shot('wide-home');
 
     await tab(t, 'Check');
     expect(x(find.text('Check this network')), left);

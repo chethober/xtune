@@ -3,20 +3,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xtune_client/main.dart';
+import 'package:xtune_client/screens/configs.dart';
 import 'package:xtune_client/state/app_state.dart';
 import 'package:xtune_client/ui/locations.dart';
+import 'package:xtune_client/ui/power_button.dart';
 import 'package:xtune_client/ui/route_map.dart';
+import 'package:xtune_client/ui/world.dart';
 
 import 'route_map_test.dart' show sub;
 import 'tune_page_test.dart' show loadFonts;
 import 'v13_test.dart' show TableCore, phone, settle;
 
-Future<AppState> open(WidgetTester t, [String? variant]) async {
-  if (variant != null) homeVariant = variant;
+Future<AppState> open(WidgetTester t) async {
   await phone(t);
   SharedPreferences.setMockInitialValues({});
   final s = AppState(TableCore({'net.rtt': (a) => {for (final h in a['hosts'] as List) h: 40}}))
     ..settings.onboarded = true
+    ..network = {'name': 'MCI', 'asn': 'AS197207'}
     ..subs = [sub()];
   await t.runAsync(s.openPrefsForTest);
   await t.pumpWidget(XtuneApp(state: s));
@@ -31,7 +34,17 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     await loadFonts();
   });
-  tearDown(() => homeVariant = 'b');
+
+  test('world polygons decode cleanly and cover countryPlaces', () {
+    expect(worldCountries.length, greaterThan(200));
+    for (final cc in ['IR', 'NL', 'DE', 'FR', 'FI', 'US', 'SG']) {
+      final poly = worldByCode[cc];
+      expect(poly, isNotNull, reason: '$cc polygon should be present');
+      expect(poly!.rings, isNotEmpty);
+      expect(poly.bounds.width, greaterThan(0));
+      expect(countryPlaces.containsKey(cc), isTrue);
+    }
+  });
 
   test('places group the configs by the country they exit in', () {
     final s = AppState(TableCore({}))..subs = [sub()];
@@ -41,34 +54,66 @@ void main() {
     expect(flagEmoji('de'), '🇩🇪');
   });
 
-  testWidgets('the map-first home is the default', (t) async {
-    await open(t);
-    expect(homeVariant, 'b');
+  testWidgets('unified home: map, dashboard card, inline country strip, and filtered vertical config list', (t) async {
+    final s = await open(t);
+    expect(t.takeException(), isNull);
+
+    // 1. Vector route map on top
     expect(find.byType(RouteMap), findsOneWidget);
-    expect(find.byType(LocationBar), findsOneWidget);
+
+    // 2. Compact dashboard strip below map: connect button, ASN, and usage
+    expect(find.byType(PowerButton), findsOneWidget);
+    expect(t.getTopLeft(find.byType(PowerButton)).dy, greaterThan(t.getBottomLeft(find.byType(RouteMap)).dy));
+    expect(find.text('MCI · AS197207'), findsOneWidget);
+    expect(find.textContaining('18.0 GB of 50.0 GB'), findsOneWidget);
+
+    // 3. Inline horizontal country strip (no popup sheet). Disconnected Auto
+    // mode also shows "Auto" on the dashboard card, so strip lookups stay scoped.
+    final strip = find.byType(CountryStrip);
+    Finder stripText(String text) => find.descendant(of: strip, matching: find.text(text));
+    expect(strip, findsOneWidget);
+    expect(stripText('Auto'), findsOneWidget);
+    expect(find.text('Auto'), findsNWidgets(2), reason: 'dashboard target and Auto chip');
+    expect(stripText('DE'), findsOneWidget);
+
+    // 4. Vertical list of all available configs below the country strip
+    expect(find.byType(ConfigRowCard), findsNWidgets(5));
+    expect(find.text('🇩🇪 XHTTP'), findsOneWidget);
+    expect(find.text('🇫🇷 Hysteria2'), findsOneWidget);
+    expect(find.text('no flag here'), findsOneWidget);
+
+    // Tapping DE in CountryStrip selects its best config AND filters the list below
+    await t.tap(stripText('DE'));
+    await settle(t);
+    expect(s.settings.selected, 'b', reason: 'DE is the XHTTP config');
+    expect(find.byType(ConfigRowCard), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(ConfigRowCard), matching: find.text('🇩🇪 XHTTP')),
+      findsOneWidget,
+    );
+    expect(find.text('🇩🇪 XHTTP'), findsNWidgets(2), reason: 'dashboard target and the filtered config row');
+    expect(find.text('🇫🇷 Hysteria2'), findsNothing);
+    expect(stripText('Auto'), findsOneWidget);
+    expect(find.text('Auto'), findsOneWidget, reason: 'dashboard now shows the picked config');
+    expect(t.takeException(), isNull, reason: 'the filtered configs header should fit on a phone');
+
+    // Tapping Auto resets selection to Auto and restores all configs
+    await t.tap(stripText('Auto'));
+    await settle(t);
+    expect(s.settings.selected, isNull);
+    expect(find.byType(ConfigRowCard), findsNWidgets(5));
+    expect(find.text('🇫🇷 Hysteria2'), findsOneWidget);
+    expect(find.text('no flag here'), findsOneWidget);
+    expect(find.text('Auto'), findsNWidgets(2));
+
+    // Long-pressing a config opens its details sheet
+    final xhttp = find.descendant(of: find.byType(ConfigRowCard), matching: find.text('🇩🇪 XHTTP'));
+    await t.ensureVisible(xhttp);
+    await settle(t);
+    await t.longPress(xhttp);
+    await settle(t);
+    expect(find.text('Test'), findsOneWidget);
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox());
   });
-
-  for (final v in ['a', 'b', 'c']) {
-    testWidgets('home $v: draws, and the location row or list picks a place', (t) async {
-      final s = await open(t, v);
-      expect(t.takeException(), isNull);
-      if (v == 'b') expect(find.byType(RouteMap), findsOneWidget, reason: 'the map is the page');
-      if (v == 'c') {
-        expect(find.byType(LocationRow), findsWidgets, reason: 'the places are listed on the page');
-        await t.tap(find.text('DE'));
-      } else {
-        await t.tap(find.byType(LocationBar));
-        await settle(t);
-        expect(find.byType(RouteMap), findsNWidgets(v == 'b' ? 2 : 1), reason: 'the sheet has the map (B has its own under it)');
-        expect(find.byType(LocationRow), findsWidgets);
-        await t.tap(find.text('DE'));
-      }
-      await settle(t);
-      expect(s.settings.selected, 'b', reason: 'DE is the XHTTP config');
-      expect(t.takeException(), isNull);
-      await t.pumpWidget(const SizedBox());
-    });
-  }
 }

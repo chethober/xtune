@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../state/app_state.dart';
@@ -12,28 +11,39 @@ import 'glass.dart';
 import 'i18n.dart';
 import 'world.dart';
 
-/// The home screen's map: this device, the relays and servers the subscription's configs go
-/// through, and the delay of each hop. The route in use is drawn in the accent with traffic
-/// moving along it; the others are faint.
+/// The home screen's interactive vector world map: country polygons with crisp border lines,
+/// origin/relay/exit country highlighting, smooth camera framing, connect draw-in & glowing
+/// packet animations, radar ripples, and user pan / pinch-to-zoom.
 ///
 /// Where a config goes comes from its name (servers put the flags of both ends in it, relay
 /// first: "🇮🇷→🇳🇱"). The first hop's delay is a TCP handshake to the address the config connects
 /// to; the rest is the config's whole delay less that, so it is an estimate (≈).
 class RouteMap extends StatefulWidget {
-  const RouteMap({super.key, required this.state, this.height = 190, this.framed = true, this.showRoutes = true, this.onPickCountry});
+  const RouteMap({
+    super.key,
+    required this.state,
+    this.height = 250,
+    this.framed = false,
+    this.showRoutes = false,
+    this.onPickCountry,
+    this.selectedCountry,
+  });
   final AppState state;
 
   /// The canvas's height.
   final double height;
 
-  /// In a card with a title (the home screen's); false: the bare map, for a page or sheet that frames it.
+  /// In a card with a title; false: bare map, for a page or container that frames it.
   final bool framed;
 
   /// The rows under the map, one per route; false: the map alone.
   final bool showRoutes;
 
-  /// Called with a country code when a place on the map is tapped; null: the map is not tappable.
+  /// Called with a country code when a place or country polygon on the map is tapped.
   final ValueChanged<String>? onPickCountry;
+
+  /// An explicitly filtered/selected exit country to highlight and frame.
+  final String? selectedCountry;
 
   @override
   State<RouteMap> createState() => _RouteMapState();
@@ -102,12 +112,69 @@ List<MapRoute> routesOf(AppState s) {
   return byKey.values.toList()..sort((a, b) => rank(a).compareTo(rank(b)));
 }
 
-class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin {
+// ------------------------------------------------------------------ projection & cached paths
+
+/// Miller cylindrical projection (y inverted to point down like screen coordinates).
+double _millerY(double latDeg) {
+  final rad = latDeg.clamp(-82.0, 82.0) * math.pi / 180.0;
+  return 1.25 * math.log(math.tan(math.pi / 4 + 0.4 * rad)) * 180.0 / math.pi;
+}
+
+Offset _proj(double lon, double lat) => Offset(lon, -_millerY(lat));
+
+class _WorldPaths {
+  _WorldPaths._(this.allLand, this.byCode);
+  final ui.Path allLand;
+  final Map<String, ui.Path> byCode;
+
+  static _WorldPaths? _cached;
+  static _WorldPaths get instance => _cached ??= _build();
+
+  static _WorldPaths _build() {
+    final all = ui.Path();
+    final map = <String, ui.Path>{};
+    for (final c in worldCountries) {
+      final p = ui.Path();
+      for (final ring in c.rings) {
+        if (ring.length < 6) continue;
+        final p0 = _proj(ring[0], ring[1]);
+        p.moveTo(p0.dx, p0.dy);
+        for (var i = 2; i < ring.length; i += 2) {
+          final pt = _proj(ring[i], ring[i + 1]);
+          p.lineTo(pt.dx, pt.dy);
+        }
+        p.close();
+      }
+      map[c.cc] = p;
+      all.addPath(p, Offset.zero);
+    }
+    return _WorldPaths._(all, map);
+  }
+}
+
+class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin {
   late final AnimationController _flow = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
+  late final AnimationController _connectCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+  late final AnimationController _camCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 650));
+
   Timer? _timer;
   Map<String, int> _rtt = {};
   Set<String> _measured = {};
   bool _measuring = false;
+
+  // Camera state in projected world coordinates (Rect.fromLTRB(minX, minY, maxX, maxY)).
+  Rect? _fromCam;
+  Rect? _toCam;
+  String? _lastFocusKey;
+  bool _wasConnected = false;
+  String? _lastActiveKey;
+
+  // User pan & zoom overrides.
+  double _userZoom = 1.0;
+  Offset _userPan = Offset.zero; // in projected world units
+  double _scaleStartZoom = 1.0;
+  Offset _scaleStartFocal = Offset.zero;
+  Offset _scaleStartPan = Offset.zero;
 
   @override
   void initState() {
@@ -120,6 +187,8 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
   void dispose() {
     _timer?.cancel();
     _flow.dispose();
+    _connectCtl.dispose();
+    _camCtl.dispose();
     super.dispose();
   }
 
@@ -139,9 +208,44 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
     }
   }
 
-  /// A tap on the map: the place (an exit, not a relay) nearest to it, within a finger's width.
-  void _tap(Offset p, Size size, List<MapRoute> routes, MapRoute? active, String? home) {
-    final v = _layout(routes, active, home, size);
+  Rect _currentBaseCam(Rect target) {
+    if (_fromCam == null || _toCam == null) return target;
+    final t = Curves.easeInOutCubic.transform(_camCtl.value);
+    return Rect.lerp(_fromCam, _toCam, t) ?? target;
+  }
+
+  void _syncCamera(Rect target, String focusKey) {
+    if (_toCam == null) {
+      _fromCam = target;
+      _toCam = target;
+      _lastFocusKey = focusKey;
+      _camCtl.value = 1.0;
+      return;
+    }
+    if (_lastFocusKey != focusKey) {
+      _fromCam = _currentBaseCam(_toCam!);
+      _toCam = target;
+      _lastFocusKey = focusKey;
+      _userZoom = 1.0;
+      _userPan = Offset.zero;
+      _camCtl.forward(from: 0);
+    }
+  }
+
+  void _resetUserView() {
+    setState(() {
+      _userZoom = 1.0;
+      _userPan = Offset.zero;
+    });
+  }
+
+  bool get _hasUserTransform => (_userZoom - 1.0).abs() > 0.02 || _userPan.distance > 0.25;
+
+  /// A tap on the map: first check exit markers within 30px, then check country polygons.
+  void _tap(Offset p, Size size, List<MapRoute> routes, MapRoute? active, String? home, Rect cam) {
+    final onPick = widget.onPickCountry;
+    if (onPick == null) return;
+    final v = _layout(routes, active, home, size, cam);
     String? best;
     var bestDistance = 30.0;
     v.at.forEach((id, o) {
@@ -152,58 +256,152 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
         best = id.substring('node:'.length);
       }
     });
-    final cc = best;
-    if (cc != null) widget.onPickCountry?.call(cc);
+    if (best != null) {
+      onPick(best!);
+      return;
+    }
+    // Polygon hit-test for available exit countries.
+    final worldPt = v.toWorld(p);
+    final availableExits = {for (final r in routes) if (r.countries.isNotEmpty) r.countries.last};
+    final paths = _WorldPaths.instance.byCode;
+    for (final cc in availableExits) {
+      final path = paths[cc];
+      if (path != null && path.contains(worldPt)) {
+        onPick(cc);
+        return;
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
+    if (s.sub == null) return const SizedBox.shrink();
     final routes = routesOf(s);
-    if (routes.isEmpty) return const SizedBox.shrink();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    if (routes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    }
+
     final activeId = s.connected ? s.activeConfig?.id : null;
     final active = activeId == null ? null : routes.where((r) => r.configs.any((c) => c.id == activeId)).firstOrNull;
-    if (active != null && !_flow.isAnimating) {
-      _flow.repeat();
-    } else if (active == null && _flow.isAnimating) {
-      _flow.stop();
-    }
-    final home = (s.sub?.profile['country'] as String? ?? '').toUpperCase();
-    final homeCc = countryPlaces.containsKey(home) ? home : null;
-    final shown = routes.take(4).toList();
-    // not connected, but a config is picked: draw where it will go
     final pickedId = s.settings.selected;
     final chosen = active != null || pickedId == null ? null : routes.where((r) => r.configs.any((c) => c.id == pickedId)).firstOrNull;
-    final mapRoutes = routes.take(12).toList();
+    final mapRoutes = routes.take(16).toList();
+    final home = (s.sub?.profile['country'] as String? ?? '').toUpperCase();
+    final homeCc = countryPlaces.containsKey(home) ? home : null;
+
+    // Flow animation runs while connected or connecting.
+    final animateFlow = active != null || s.busy;
+    if (animateFlow && !_flow.isAnimating) {
+      _flow.repeat();
+    } else if (!animateFlow && _flow.isAnimating) {
+      _flow.stop();
+    }
+
+    // Connect draw-in animation fires when becoming connected or switching active route.
+    final activeKey = active?.key;
+    if (s.connected && (!_wasConnected || activeKey != _lastActiveKey)) {
+      _connectCtl.forward(from: 0);
+    } else if (!s.connected) {
+      _connectCtl.value = 1.0;
+    }
+    _wasConnected = s.connected;
+    _lastActiveKey = activeKey;
+
+    final targetBounds = _targetBounds(mapRoutes, active, chosen, homeCc, widget.selectedCountry);
+    final focusKey = '${active?.key ?? ''}|${chosen?.key ?? ''}|${widget.selectedCountry ?? ''}|${homeCc ?? ''}|${mapRoutes.length}';
+    _syncCamera(targetBounds, focusKey);
+
+    final availableExits = {for (final r in mapRoutes) if (r.countries.isNotEmpty) r.countries.last};
+    final repaint = Listenable.merge([_flow, _connectCtl, _camCtl]);
+
     final canvas = SizedBox(
       height: widget.height,
       child: LayoutBuilder(
         builder: (context, box) {
           final size = Size(box.maxWidth, widget.height);
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: widget.onPickCountry == null ? null : (d) => _tap(d.localPosition, size, mapRoutes, active, homeCc),
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: _MapPainter(
-                  routes: mapRoutes,
-                  active: active,
-                  chosen: chosen,
-                  home: homeCc,
-                  rtt: _rtt,
-                  flow: _flow,
-                  palette: X.p,
-                  labelStyle: Type.badge,
-                  you: T.s('you'),
-                ),
-                size: Size.infinite,
+          Rect effectiveCam() {
+            final base = _currentBaseCam(targetBounds);
+            final zoomedW = base.width / _userZoom;
+            final zoomedH = base.height / _userZoom;
+            final cx = (base.center.dx + _userPan.dx).clamp(-175.0, 175.0);
+            final cy = (base.center.dy + _userPan.dy).clamp(-95.0, 95.0);
+            return Rect.fromCenter(center: Offset(cx, cy), width: zoomedW, height: zoomedH);
+          }
+
+          return Listener(
+            onPointerSignal: (event) {
+              if (event is PointerScrollEvent) {
+                final factor = event.scrollDelta.dy > 0 ? 0.88 : 1.14;
+                setState(() => _userZoom = (_userZoom * factor).clamp(0.75, 6.0));
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: widget.onPickCountry == null ? null : (d) => _tap(d.localPosition, size, mapRoutes, active, homeCc, effectiveCam()),
+              onDoubleTap: _resetUserView,
+              onScaleStart: (d) {
+                _scaleStartZoom = _userZoom;
+                _scaleStartFocal = d.localFocalPoint;
+                _scaleStartPan = _userPan;
+              },
+              onScaleUpdate: (d) {
+                final cam = effectiveCam();
+                final k = _scaleFor(cam, size);
+                final delta = d.localFocalPoint - _scaleStartFocal;
+                setState(() {
+                  _userZoom = (_scaleStartZoom * d.scale).clamp(0.75, 6.0);
+                  _userPan = _scaleStartPan - Offset(delta.dx / k, delta.dy / k);
+                });
+              },
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: AnimatedBuilder(
+                        animation: repaint,
+                        builder: (context, _) => CustomPaint(
+                          painter: _MapPainter(
+                            routes: mapRoutes,
+                            active: active,
+                            chosen: chosen,
+                            selectedCountry: widget.selectedCountry,
+                            availableExits: availableExits,
+                            home: homeCc,
+                            rtt: _rtt,
+                            cam: effectiveCam(),
+                            flow: _flow.value,
+                            connectProgress: s.connected ? Curves.easeOutCubic.transform(_connectCtl.value) : 1.0,
+                            busy: s.busy,
+                            palette: X.p,
+                            labelStyle: Type.badge,
+                            you: T.s('you'),
+                          ),
+                          size: Size.infinite,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_hasUserTransform)
+                    PositionedDirectional(
+                      end: Space.s,
+                      top: Space.s,
+                      child: Glass(
+                        radius: Radii.bar,
+                        padding: const EdgeInsets.all(6),
+                        onTap: _resetUserView,
+                        child: Icon(Icons.my_location_rounded, size: 16, color: X.text),
+                      ),
+                    ),
+                ],
               ),
             ),
           );
         },
       ),
     );
+
+    final shown = routes.take(4).toList();
     final rows = [
       for (final r in shown)
         _RouteRow(
@@ -213,15 +411,16 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
           onTap: r.best == null && r.configs.isEmpty ? null : () => s.select((r.best ?? r.configs.first).id),
         ),
     ];
+
     if (!widget.framed) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ClipRRect(
-            borderRadius: BorderRadius.circular(Radii.l),
+            borderRadius: BorderRadius.circular(Radii.card),
             child: ColoredBox(color: X.glass, child: canvas),
           ),
-          if (widget.showRoutes) ...rows,
+          if (widget.showRoutes && rows.isNotEmpty) ...rows,
         ],
       );
     }
@@ -235,7 +434,7 @@ class _RouteMapState extends State<RouteMap> with SingleTickerProviderStateMixin
             child: Text(T.s('routeMap').toUpperCase(), style: Type.overline),
           ),
           ClipRRect(child: canvas),
-          if (widget.showRoutes) ...[const SizedBox(height: Space.xs), ...rows],
+          if (widget.showRoutes && rows.isNotEmpty) ...[const SizedBox(height: Space.xs), ...rows],
           const SizedBox(height: Space.s),
         ],
       ),
@@ -302,182 +501,371 @@ class _RouteRow extends StatelessWidget {
   }
 }
 
-/// The land, decoded once.
-final Uint8List _land = base64Decode(landBits);
-bool _isLand(int row, int col) {
-  if (row < 0 || row >= landTop - landBottom) return false;
-  col %= 360;
-  return (_land[row * 45 + (col >> 3)] >> (col & 7)) & 1 == 1;
+// ------------------------------------------------------------------ camera & layout
+
+Offset _placeProj(String cc) {
+  final (lat, lon) = countryPlaces[cc]!;
+  return _proj(lon, lat);
 }
 
-/// Where the nodes are: geographically ((lon, lat) by id) and on a canvas of [size] (by id, and
-/// 'you'). Shared by the painter and by taps, so a tap lands on what was drawn.
+/// Target camera bounds in projected world coordinates.
+Rect _targetBounds(List<MapRoute> routes, MapRoute? active, MapRoute? chosen, String? home, String? selectedCountry) {
+  final pts = <Offset>[];
+  Offset? youAt;
+  if (home != null && countryPlaces.containsKey(home)) {
+    youAt = _placeProj(home);
+  } else if (routes.isNotEmpty) {
+    youAt = _placeProj((active ?? routes.first).countries.first) + const Offset(-14, 4);
+  }
+
+  final focus = active ?? chosen;
+  if (focus != null) {
+    if (youAt != null) pts.add(youAt);
+    for (final cc in focus.countries) {
+      if (countryPlaces.containsKey(cc)) pts.add(_placeProj(cc));
+    }
+  } else if (selectedCountry != null && countryPlaces.containsKey(selectedCountry)) {
+    if (youAt != null) pts.add(youAt);
+    pts.add(_placeProj(selectedCountry));
+  } else if (routes.isNotEmpty) {
+    if (youAt != null) pts.add(youAt);
+    for (final r in routes) {
+      for (final cc in r.countries) {
+        if (countryPlaces.containsKey(cc)) pts.add(_placeProj(cc));
+      }
+    }
+  } else if (youAt != null) {
+    pts.add(youAt);
+  }
+
+  if (pts.isEmpty) {
+    // Default Eurasia / Atlantic overview when configs have no country flags.
+    final tl = _proj(-15, 62);
+    final br = _proj(75, 10);
+    return Rect.fromLTRB(tl.dx, tl.dy, br.dx, br.dy);
+  }
+
+  var minX = pts.map((o) => o.dx).reduce(math.min);
+  var maxX = pts.map((o) => o.dx).reduce(math.max);
+  var minY = pts.map((o) => o.dy).reduce(math.min);
+  var maxY = pts.map((o) => o.dy).reduce(math.max);
+
+  final focused = focus != null || selectedCountry != null;
+  final padX = math.max(focused ? 12.0 : 16.0, (maxX - minX) * 0.24);
+  final padY = math.max(focused ? 8.0 : 10.0, (maxY - minY) * 0.28);
+  minX -= padX;
+  maxX += padX;
+  minY -= padY;
+  maxY += padY;
+
+  final w = math.max(maxX - minX, focused ? 38.0 : 52.0);
+  final h = math.max(maxY - minY, focused ? 20.0 : 26.0);
+  final cx = (minX + maxX) / 2;
+  final cy = (minY + maxY) / 2;
+  return Rect.fromCenter(center: Offset(cx, cy), width: w, height: h);
+}
+
+double _scaleFor(Rect cam, Size size) {
+  final sx = size.width / math.max(1.0, cam.width);
+  final sy = size.height / math.max(1.0, cam.height);
+  return math.min(sx, sy);
+}
+
 class _View {
-  _View(this.nodes, this.at, this.k, this.minX, this.maxY, this.w, this.h);
+  _View(this.nodes, this.at, this.k, this.left, this.top);
   final Map<String, Offset> nodes;
   final Map<String, Offset> at;
-  final double k, minX, maxY, w, h; // k: pixels per degree; the view's left, top and size in degrees
+  final double k, left, top;
 
-  Offset px(Offset g) => Offset((g.dx - minX) * k, (maxY - g.dy) * k);
+  Offset px(Offset world) => Offset((world.dx - left) * k, (world.dy - top) * k);
+  Offset toWorld(Offset screen) => Offset(screen.dx / k + left, screen.dy / k + top);
 }
 
-_View _layout(List<MapRoute> routes, MapRoute? active, String? home, Size size) {
-  // where everything is: (lon, lat); a node on top of another moves aside a little
+_View _layout(List<MapRoute> routes, MapRoute? active, String? home, Size size, Rect cam) {
+  final k = _scaleFor(cam, size);
+  final w = size.width / k;
+  final h = size.height / k;
+  final left = cam.center.dx - w / 2;
+  final top = cam.center.dy - h / 2;
+  Offset px(Offset world) => Offset((world.dx - left) * k, (world.dy - top) * k);
+
   final nodes = <String, Offset>{};
-  Offset geo(String cc) => Offset(_MapPainter.place(cc).$2, _MapPainter.place(cc).$1);
-  // the device: the subscription's home country, else beside the first entry
-  final firstEntry = (active ?? routes.first).countries.first;
-  final youAt = home != null ? geo(home) : geo(firstEntry) + const Offset(-14, -4);
-  for (final r in routes) {
-    for (var i = 0; i < r.countries.length; i++) {
-      final cc = r.countries[i];
-      final id = i == 0 && r.relay ? 'relay:$cc' : 'node:$cc';
-      nodes.putIfAbsent(id, () => geo(cc));
-    }
-  }
-
-  // the view: every node with a margin, at least 50 by 25 degrees, the box's own shape
-  final all = [youAt, ...nodes.values];
-  var minX = all.map((o) => o.dx).reduce(math.min) - 14, maxX = all.map((o) => o.dx).reduce(math.max) + 14;
-  var minY = all.map((o) => o.dy).reduce(math.min) - 7, maxY = all.map((o) => o.dy).reduce(math.max) + 9;
-  final aspect = size.width / size.height;
-  var w = math.max(maxX - minX, 50.0), h = math.max(maxY - minY, 25.0);
-  if (w / h > aspect) {
-    h = w / aspect;
-  } else {
-    w = h * aspect;
-  }
-  final cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-  minX = cx - w / 2;
-  maxY = cy + h / 2;
-  final k = size.width / w; // pixels per degree
-  Offset px(Offset g) => Offset((g.dx - minX) * k, (maxY - g.dy) * k);
-
-  // on screen, a node too close to another (a relay in your own country) moves aside
   final at = <String, Offset>{};
   final placed = <Offset>[];
+
   Offset apart(Offset p) {
     var q = p;
-    for (var i = 0; i < 16 && placed.any((t) => (t - q).distance < 30); i++) {
+    for (var i = 0; i < 16 && placed.any((t) => (t - q).distance < 28); i++) {
       final a = 0.5 + i * 0.85;
-      q = p + Offset(math.cos(a), math.sin(a)) * (32.0 + 10 * (i ~/ 7));
+      q = p + Offset(math.cos(a), math.sin(a)) * (30.0 + 10 * (i ~/ 7));
     }
-    q = Offset(q.dx.clamp(10, size.width - 10), q.dy.clamp(22, size.height - 10));
     placed.add(q);
     return q;
   }
 
-  at['you'] = apart(px(youAt));
+  if (home != null && countryPlaces.containsKey(home)) {
+    at['you'] = apart(px(_placeProj(home)));
+  } else if (routes.isNotEmpty) {
+    final firstEntry = (active ?? routes.first).countries.first;
+    at['you'] = apart(px(_placeProj(firstEntry) + const Offset(-14, 4)));
+  }
+
+  for (final r in routes) {
+    for (var i = 0; i < r.countries.length; i++) {
+      final cc = r.countries[i];
+      if (!countryPlaces.containsKey(cc)) continue;
+      final id = i == 0 && r.relay ? 'relay:$cc' : 'node:$cc';
+      nodes.putIfAbsent(id, () => _placeProj(cc));
+    }
+  }
   nodes.forEach((id, g) => at[id] = apart(px(g)));
-  return _View(nodes, at, k, minX, maxY, w, h);
+  return _View(nodes, at, k, left, top);
 }
+
+// ------------------------------------------------------------------ painter
 
 class _MapPainter extends CustomPainter {
   _MapPainter({
     required this.routes,
     required this.active,
     required this.chosen,
+    required this.selectedCountry,
+    required this.availableExits,
     required this.home,
     required this.rtt,
+    required this.cam,
     required this.flow,
+    required this.connectProgress,
+    required this.busy,
     required this.palette,
     required this.labelStyle,
     required this.you,
-  }) : super(repaint: flow);
+  });
+
   final List<MapRoute> routes;
   final MapRoute? active;
-
-  /// The route of the config picked while not connected: drawn lit, without traffic.
   final MapRoute? chosen;
+  final String? selectedCountry;
+  final Set<String> availableExits;
   final String? home;
   final Map<String, int> rtt;
-  final Animation<double> flow;
+  final Rect cam;
+  final double flow;
+  final double connectProgress;
+  final bool busy;
   final Palette palette;
   final TextStyle labelStyle;
   final String you;
 
-  static (double, double) place(String cc) => countryPlaces[cc]!;
-
   @override
   void paint(Canvas canvas, Size size) {
-    // where everything is, and where it falls on this canvas
-    final v = _layout(routes, active, home, size);
-    final nodes = v.nodes, at = v.at;
-    final k = v.k, minX = v.minX, maxY = v.maxY, w = v.w, h = v.h;
-    Offset px(Offset g) => v.px(g);
-    String idOf(MapRoute r, int i) => i == 0 && r.relay ? 'relay:${r.countries[0]}' : 'node:${r.countries[i]}';
-
-    // land as dots, about 6 pixels apart
-    final step = math.max(1, (6.5 / k).round());
-    final dots = <Offset>[];
-    final rowTop = math.max(0, (landTop - maxY).floor());
-    final rowBottom = math.min(landTop - landBottom, (landTop - (maxY - h)).ceil());
-    final colLeft = (minX + 180).floor(), colRight = (minX + w + 180).ceil();
-    for (var row = rowTop - rowTop % step; row < rowBottom; row += step) {
-      for (var col = colLeft - colLeft % step; col < colRight; col += step) {
-        if (_isLand(row, col)) dots.add(px(Offset(col - 180 + step / 2, landTop - row - step / 2)));
-      }
-    }
+    final v = _layout(routes, active, home, size, cam);
     final light = palette.brightness == Brightness.light;
-    canvas.drawPoints(
-      ui.PointMode.points,
-      dots,
+    final world = _WorldPaths.instance;
+
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
+    // Subtle ocean gradient backdrop.
+    final ocean = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(0, size.height),
+        [
+          (light ? palette.blue : palette.glowBlue).withValues(alpha: light ? 0.06 : 0.16),
+          Colors.transparent,
+        ],
+      );
+    canvas.drawRect(Offset.zero & size, ocean);
+
+    // World-space vector transform: screen = (world - (left, top)) * k.
+    canvas.save();
+    canvas.scale(v.k, v.k);
+    canvas.translate(-v.left, -v.top);
+
+    // Faint graticule grid (every 30 deg).
+    final gridPaint = Paint()
+      ..color = palette.text.withValues(alpha: light ? 0.045 : 0.04)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.7 / v.k;
+    for (var lon = -180.0; lon <= 180.0; lon += 30.0) {
+      canvas.drawLine(_proj(lon, 82), _proj(lon, -60), gridPaint);
+    }
+    for (var lat = -60.0; lat <= 75.0; lat += 15.0) {
+      final y = -_millerY(lat);
+      canvas.drawLine(Offset(-180, y), Offset(180, y), gridPaint);
+    }
+
+    // All countries: realistic land fill + crisp border lines.
+    canvas.drawPath(
+      world.allLand,
       Paint()
-        ..color = palette.text.withValues(alpha: light ? 0.14 : 0.16)
-        ..strokeWidth = math.min(3.2, math.max(1.8, step * k * 0.42))
-        ..strokeCap = StrokeCap.round,
+        ..color = palette.text.withValues(alpha: light ? 0.08 : 0.095)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      world.allLand,
+      Paint()
+        ..color = palette.text.withValues(alpha: light ? 0.22 : 0.22)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8 / v.k
+        ..strokeJoin = StrokeJoin.round,
     );
 
-    // the routes: faint ones first, the one in use on top
+    // Subtle elevation fill on countries available in the subscription.
+    final availFill = Paint()
+      ..color = palette.text.withValues(alpha: light ? 0.08 : 0.07)
+      ..style = PaintingStyle.fill;
+    for (final cc in availableExits) {
+      final p = world.byCode[cc];
+      if (p != null) canvas.drawPath(p, availFill);
+    }
+
+    // Highlight origin country (blue), relay country (blue), and active/selected exit country (accent).
+    void highlightCountry(String? cc, Color color, double fillAlpha, double borderAlpha, double strokePx) {
+      if (cc == null) return;
+      final p = world.byCode[cc];
+      if (p == null) return;
+      canvas.drawPath(
+        p,
+        Paint()
+          ..color = color.withValues(alpha: fillAlpha)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        p,
+        Paint()
+          ..color = color.withValues(alpha: borderAlpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokePx / v.k
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    highlightCountry(home, palette.blue, light ? 0.14 : 0.18, 0.55, 1.2);
+
+    final litRoute = active ?? chosen;
+    if (litRoute != null && litRoute.relay) {
+      for (var i = 0; i < litRoute.countries.length - 1; i++) {
+        highlightCountry(litRoute.countries[i], palette.blue, light ? 0.14 : 0.16, 0.5, 1.2);
+      }
+    }
+    final activeExitCc = litRoute?.countries.isNotEmpty == true ? litRoute!.countries.last : selectedCountry;
+    if (activeExitCc != null) {
+      final connected = active != null;
+      highlightCountry(activeExitCc, palette.accent, connected ? 0.24 : 0.16, connected ? 0.8 : 0.55, connected ? 1.5 : 1.2);
+    }
+
+    canvas.restore(); // back to screen-pixel space
+
+    // Draw routes & animated traffic in screen space.
+    final at = v.at;
+    String idOf(MapRoute r, int i) => i == 0 && r.relay ? 'relay:${r.countries[0]}' : 'node:${r.countries[i]}';
     final pills = <(Offset, String)>[];
+
     final ordered = [...routes.where((r) => !identical(r, active) && !identical(r, chosen)), ?chosen, ?active];
-    for (final r in ordered) {
-      final on = identical(r, active);
-      final lit = on || identical(r, chosen);
-      final dead = r.total == -1;
-      final color = lit ? palette.accent : (dead ? palette.bad.withValues(alpha: 0.45) : palette.muted.withValues(alpha: 0.4));
-      final pts = [at['you']!, for (var i = 0; i < r.countries.length; i++) at[idOf(r, i)]!];
-      final paint = Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = lit ? 2.4 : 1.2
-        ..strokeCap = StrokeCap.round;
-      final (first, rest) = hopDelays(r, rtt[r.host]);
-      for (var i = 0; i + 1 < pts.length; i++) {
-        final path = _arc(pts[i], pts[i + 1]);
-        canvas.drawPath(path, paint);
-        if (!on) continue;
-        // traffic moving along it
-        final m = path.computeMetrics().firstOrNull;
-        if (m != null && m.length > 0) {
-          for (final phase in [0.0, 0.5]) {
-            final t = (flow.value + phase) % 1.0;
+    final yp = at['you'];
+
+    if (yp != null) {
+      for (final r in ordered) {
+        final on = identical(r, active);
+        final lit = on || identical(r, chosen);
+        final dead = r.total == -1;
+        final color = lit ? palette.accent : (dead ? palette.bad.withValues(alpha: 0.45) : palette.muted.withValues(alpha: 0.35));
+        final pts = [yp, for (var i = 0; i < r.countries.length; i++) ?at[idOf(r, i)]];
+        if (pts.length < 2) continue;
+
+        final segCount = pts.length - 1;
+        final (first, rest) = hopDelays(r, rtt[r.host]);
+
+        for (var i = 0; i < segCount; i++) {
+          final fullPath = _arc(pts[i], pts[i + 1]);
+          final m = fullPath.computeMetrics().firstOrNull;
+          if (m == null || m.length <= 0) continue;
+
+          // Progressive draw-in along hops when connecting.
+          final segFrac = on
+              ? ((connectProgress * segCount) - i).clamp(0.0, 1.0)
+              : 1.0;
+          if (segFrac <= 0) continue;
+
+          final drawnPath = segFrac >= 0.999 ? fullPath : m.extractPath(0, m.length * segFrac);
+
+          if (lit) {
+            // Soft outer glow under active/chosen arc.
+            canvas.drawPath(
+              drawnPath,
+              Paint()
+                ..color = palette.accent.withValues(alpha: on ? 0.22 : 0.12)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = on ? 6.5 : 4.5
+                ..strokeCap = StrokeCap.round,
+            );
+          }
+
+          canvas.drawPath(
+            drawnPath,
+            Paint()
+              ..color = color
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = lit ? (on ? 2.4 : 2.0) : 1.15
+              ..strokeCap = StrokeCap.round,
+          );
+
+          // Connecting pulse when busy (not yet connected) on the chosen/first route.
+          if (busy && !on && identical(r, chosen ?? ordered.lastOrNull)) {
+            final t = flow;
             final pos = m.getTangentForOffset(m.length * t)?.position;
             if (pos != null) {
-              canvas.drawCircle(pos, 5, Paint()..color = palette.accent.withValues(alpha: 0.25));
-              canvas.drawCircle(pos, 2.4, Paint()..color = palette.accent);
+              canvas.drawCircle(pos, 6, Paint()..color = palette.accent.withValues(alpha: 0.3));
+              canvas.drawCircle(pos, 2.6, Paint()..color = palette.accent);
             }
           }
+
+          if (!on || segFrac < 0.98) continue;
+
+          // Glowing packet comets moving along the connected route.
+          for (final phase in [0.0, 0.5]) {
+            final head = (flow + phase) % 1.0;
+            final tailStart = math.max(0.0, head - 0.16);
+            if (head > tailStart) {
+              final tailPath = m.extractPath(m.length * tailStart, m.length * head);
+              canvas.drawPath(
+                tailPath,
+                Paint()
+                  ..color = palette.accent.withValues(alpha: 0.45)
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = 3.6
+                  ..strokeCap = StrokeCap.round,
+              );
+            }
+            final pos = m.getTangentForOffset(m.length * head)?.position;
+            if (pos != null) {
+              canvas.drawCircle(pos, 6.5, Paint()..color = palette.accent.withValues(alpha: 0.26));
+              canvas.drawCircle(pos, 2.8, Paint()..color = palette.onAccent);
+              canvas.drawCircle(pos, 2.0, Paint()..color = palette.accent);
+            }
+          }
+
+          // Hop delay pill at midpoint.
+          final ms = i == 0 ? first : (i == segCount - 1 ? rest : null);
+          if (ms != null) {
+            var mid = m.getTangentForOffset(m.length / 2)?.position ?? (pts[i] + pts[i + 1]) / 2;
+            if ((pts[i + 1] - pts[i]).distance < 85) mid += const Offset(0, 20);
+            pills.add((mid, i == 0 ? '$ms ms' : '≈$ms ms'));
+          }
         }
-        // the hop's delay at its middle
-        final ms = i == 0 ? first : (i == pts.length - 2 ? rest : null);
-        if (ms != null) {
-          var mid = m?.getTangentForOffset(m.length / 2)?.position ?? (pts[i] + pts[i + 1]) / 2;
-          // a short hop: beside it, not over its ends
-          if ((pts[i + 1] - pts[i]).distance < 90) mid += const Offset(0, 22);
-          pills.add((mid, i == 0 ? '$ms ms' : '≈$ms ms'));
+        if (on && r.countries.length == 1 && rest != null && connectProgress >= 0.98) {
+          pills.add((pts.last + const Offset(0, 22), '+≈$rest ms'));
         }
-      }
-      if (on && r.countries.length == 1 && rest != null) {
-        // a direct route: what is left is the server's own way to the internet
-        pills.add((pts.last + const Offset(0, 24), '+≈$rest ms'));
       }
     }
 
-    // the nodes
-    void node(Offset p, String label, {required Color color, bool square = false, bool big = false}) {
-      final r = big ? 6.0 : 4.5;
-      canvas.drawCircle(p, r + 4, Paint()..color = color.withValues(alpha: 0.18));
+    // Draw nodes & radar ripples.
+    void node(Offset p, String label, {required Color color, bool square = false, bool big = false, bool lit = false}) {
+      if (p.dx < -20 || p.dx > size.width + 20 || p.dy < -20 || p.dy > size.height + 20) return;
+      final r = big ? 6.0 : (lit ? 5.2 : 4.2);
+      canvas.drawCircle(p, r + 4.5, Paint()..color = color.withValues(alpha: lit || big ? 0.22 : 0.14));
       final fill = Paint()..color = color;
       if (square) {
         canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCircle(center: p, radius: r), const Radius.circular(2)), fill);
@@ -492,29 +880,50 @@ class _MapPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.5,
       );
-      _label(canvas, p + Offset(0, -r - 14), label, color == palette.muted ? palette.text.withValues(alpha: 0.75) : color, size);
+      _label(canvas, p + Offset(0, -r - 14), label, color == palette.muted ? palette.text.withValues(alpha: 0.78) : color, size);
     }
 
-    final litRoute = active ?? chosen;
+    void radar(Offset p, Color color) {
+      for (final phase in [0.0, 0.5]) {
+        final t = (flow + phase) % 1.0;
+        final radius = 6.0 + 18.0 * t;
+        canvas.drawCircle(
+          p,
+          radius,
+          Paint()
+            ..color = color.withValues(alpha: 0.36 * (1 - t))
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+    }
+
     final onNodes = <String>{
       if (litRoute != null)
         for (var i = 0; i < litRoute.countries.length; i++) idOf(litRoute, i),
+      if (litRoute == null && selectedCountry != null) 'node:$selectedCountry',
     };
-    nodes.forEach((id, _) {
+
+    v.nodes.forEach((id, _) {
+      final p = at[id];
+      if (p == null) return;
       final relay = id.startsWith('relay:');
       final cc = id.substring(id.indexOf(':') + 1);
-      node(at[id]!, cc, color: onNodes.contains(id) ? (relay ? palette.blue : palette.accent) : palette.muted, square: relay);
+      final isOn = onNodes.contains(id);
+      if (active != null && isOn && !relay) radar(p, palette.accent);
+      node(p, cc, color: isOn ? (relay ? palette.blue : palette.accent) : palette.muted, square: relay, lit: isOn);
     });
-    // the device, with a pulse while connected
-    final yp = at['you']!;
-    if (active != null) {
-      final t = flow.value;
-      canvas.drawCircle(yp, 6 + 14 * t, Paint()..color = palette.blue.withValues(alpha: 0.35 * (1 - t)));
+
+    if (yp != null) {
+      if (active != null || busy) radar(yp, palette.blue);
+      node(yp, you, color: palette.blue, big: true, lit: true);
     }
-    node(yp, you, color: palette.blue, big: true);
+
     for (final (p, text) in pills) {
       _pill(canvas, p, text, size);
     }
+
+    canvas.restore();
   }
 
   /// A gentle arc from a to b, bowed upwards.
@@ -567,7 +976,12 @@ class _MapPainter extends CustomPainter {
       old.routes != routes ||
       old.active != active ||
       old.chosen != chosen ||
+      old.selectedCountry != selectedCountry ||
       old.rtt != rtt ||
+      old.cam != cam ||
+      old.flow != flow ||
+      old.connectProgress != connectProgress ||
+      old.busy != busy ||
       old.palette != palette ||
       old.home != home ||
       old.you != you;

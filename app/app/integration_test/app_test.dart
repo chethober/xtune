@@ -2,7 +2,7 @@
 // send traffic through it, run the on-device check. Needs a subscription server:
 //
 //   (cd core && go run ./cmd/devsub) &
-//   XTUNE_CORE=/path/to/xtune-core XTUNE_SHOTS=/tmp/shots flutter test integration_test -d linux
+//   XTUNE_CORE=/path/to/xtune-core XTUNE_INTEGRATION_TEST=1 XTUNE_SHOTS=/tmp/shots flutter test integration_test -d linux
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -35,15 +35,24 @@ Future<void> settle(WidgetTester tester, [int ms = 700]) async {
 
 /// Scrolls [f] into view and clear of the floating tab bar, so a tap lands on it.
 Future<void> reveal(WidgetTester tester, Finder f) async {
-  if (f.evaluate().isEmpty) {
-    // lists build their rows lazily: scroll the visible one until it appears
-    await tester.dragUntilVisible(f, find.byType(Scrollable).hitTestable().first, const Offset(0, -250));
+  final scrollable = find.byType(Scrollable).hitTestable();
+  if (f.evaluate().isEmpty && scrollable.evaluate().isNotEmpty) {
+    // lists build their rows lazily: look down first, then back up if needed
+    try {
+      await tester.dragUntilVisible(f, scrollable.first, const Offset(0, -250));
+    } on StateError {
+      await tester.dragUntilVisible(f, scrollable.first, const Offset(0, 250));
+    }
   }
   await tester.ensureVisible(f.first);
   await settle(tester, 300);
   final y = tester.getCenter(f.first).dy;
   final h = tester.view.physicalSize.height / tester.view.devicePixelRatio;
-  if (y > h - 180) {
+  if (y < 80 && scrollable.evaluate().isNotEmpty) {
+    // Home keeps its scroll offset in the IndexedStack; Disconnect can sit above the fold
+    await tester.drag(scrollable.first, Offset(0, 120 - y));
+    await settle(tester, 400);
+  } else if (y > h - 180) {
     await tester.drag(f.first, Offset(0, -(y - h / 2)));
     await settle(tester, 500);
   }
@@ -54,7 +63,8 @@ Future<void> waitFor(WidgetTester tester, Finder f, {int seconds = 30}) async {
     await tester.pump(const Duration(milliseconds: 200));
     if (f.evaluate().isNotEmpty) return;
   }
-  fail('timed out waiting for $f');
+  final visible = find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().take(24).join(' | ');
+  fail('timed out waiting for $f; visible text: $visible');
 }
 
 Future<String> getThroughProxy(WidgetTester tester) async {
@@ -116,9 +126,10 @@ void main() {
     await tester.pump(const Duration(seconds: 3)); // health checks, speed
     await shot(tester, '02-home-connected');
 
-    await tester.tap(find.text('Configs').first);
-    await settle(tester);
+    // configs are now listed directly on Home below the horizontal country strip
+    await reveal(tester, find.text('REALITY · XHTTP'));
     expect(find.text('REALITY · XHTTP'), findsOneWidget);
+    await reveal(tester, find.text('Telegram proxy'));
     expect(find.text('Telegram proxy'), findsOneWidget);
     await shot(tester, '03-configs');
 
@@ -134,9 +145,10 @@ void main() {
     await settle(tester);
     await shot(tester, '06-manage-empty');
 
-    // 1.1: a single config's speed test, from its sheet
-    await tester.tap(find.text('Configs').first);
+    // 1.1: a single config's speed test, from its sheet on Home
+    await tester.tap(find.text('Home').first);
     await settle(tester);
+    await reveal(tester, find.text('Hysteria2'));
     await tester.longPress(find.text('Hysteria2').first);
     await settle(tester);
     await tester.tap(find.widgetWithText(FilledButton, 'Test'));
@@ -198,6 +210,7 @@ void main() {
 
     await tester.tap(find.text('Home').first);
     await settle(tester);
+    await reveal(tester, find.bySemanticsLabel('Disconnect'));
     await tester.tap(find.bySemanticsLabel('Disconnect'));
     await waitFor(tester, find.text('Not connected'));
   });

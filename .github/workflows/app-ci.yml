@@ -62,8 +62,9 @@ jobs:
       - name: build
         run: scripts/build-desktop.sh linux dev
       - name: end-to-end (real app, real core, fake subscription)
+        timeout-minutes: 15
         run: |
           (cd core && go build -o /tmp/devsub ./cmd/devsub && go build -o /tmp/core/xtune-core ./cmd/xtune-core)
           cp app/build/linux/x64/release/bundle/*.dat /tmp/core/
           /tmp/devsub &
-          cd app && XTUNE_CORE=/tmp/core/xtune-core xvfb-run -a flutter test integration_test -d linux
+          cd app && XTUNE_CORE=/tmp/core/xtune-core XTUNE_INTEGRATION_TEST=1 xvfb-run -a flutter test integration_test -d linux

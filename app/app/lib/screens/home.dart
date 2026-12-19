@@ -1,5 +1,5 @@
-import 'dart:io';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -9,17 +9,18 @@ import '../state/app_state.dart';
 import '../state/models.dart';
 import '../ui/glass.dart';
 import '../ui/i18n.dart';
+import '../ui/locations.dart';
 import '../ui/power_button.dart';
 import '../ui/route_map.dart';
 import 'add_sub.dart';
 import 'community.dart';
+import 'configs.dart';
 import 'manage.dart';
 import 'options.dart';
 import 'settings.dart' show updateNow;
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.onOpenConfigs});
-  final VoidCallback onOpenConfigs;
+  const HomeScreen({super.key});
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
@@ -29,6 +30,12 @@ class _HomeScreenState extends State<HomeScreen> {
   double _upRate = 0, _downRate = 0;
   DateTime _lastAt = DateTime.now();
   Timer? _tick;
+  bool _captive = false;
+  int _ticks = 0;
+
+  int _filter = 0;
+  String? _countryFilter;
+  String? _focus; // wide screens: config shown in the side inspector
 
   @override
   void initState() {
@@ -42,17 +49,15 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  bool _captive = false;
-  int _ticks = 0;
-
   void _rates() {
     if (!mounted) return;
-    if (_ticks++ % 5 == 0 && !AppScope.of(context).connected) {
-      AppScope.of(context).captivePortal().then((v) {
+    final s = AppScope.of(context);
+    if (_ticks++ % 5 == 0 && !s.connected) {
+      s.captivePortal().then((v) {
         if (mounted && v != _captive) setState(() => _captive = v);
       });
     }
-    final st = AppScope.of(context).status;
+    final st = s.status;
     final up = (st['up'] as num?)?.toInt() ?? 0, down = (st['down'] as num?)?.toInt() ?? 0;
     final now = DateTime.now();
     final secs = now.difference(_lastAt).inMilliseconds / 1000;
@@ -67,106 +72,350 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastAt = now;
   }
 
+  void _pickCountry(AppState s, String cc) {
+    final loc = locationsOf(s).where((l) => l.cc == cc).firstOrNull;
+    if (loc == null) return;
+    if (_countryFilter == cc) {
+      setState(() => _countryFilter = null);
+    } else {
+      setState(() => _countryFilter = cc);
+    }
+    if (loc.pickId != null) s.select(loc.pickId);
+  }
+
+  void _selectAuto(AppState s) {
+    setState(() => _countryFilter = null);
+    s.select(null);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final sub = s.sub;
+    final wide = twoPane(context);
+    final all = sub?.allConfigs ?? [];
+    // Clear stale country filter if subscription switched and no longer has that country.
+    if (_countryFilter != null && !locationsOf(s).any((l) => l.cc == _countryFilter)) {
+      _countryFilter = null;
+    }
+    final shown = !wide
+        ? null
+        : all.where((c) => c.id == _focus).firstOrNull ?? s.activeConfig ?? all.where((c) => c.id == s.settings.selected).firstOrNull;
+    final mapHeight = wide ? 290.0 : 256.0;
+
     return XPage(
       title: 'xtune',
       leading: Text('xtune', style: Type.wordmark),
+      onRefresh: sub == null || sub.local ? null : () => refreshSubNow(context, s, sub),
       actions: [
-        if (sub != null) ...[SubChip(state: s), if (!sub.local) RefreshSub(state: s, sub: sub)],
-      ],
-      // the route and the usage: beside the button on wide screens, under it on phones
-      side: [
         if (sub != null) ...[
-          const SizedBox(height: Space.m),
-          RouteMap(state: s),
-          const SizedBox(height: Space.m),
-          GestureDetector(
-            onTap: () => pushPage(context, AppScope(state: s, child: const UsagePage())),
-            child: UsageCard(sub: sub),
-          ),
+          SubChip(state: s),
+          if (!sub.local) RefreshSub(state: s, sub: sub),
+        ] else ...[
+          RoundIconButton(icon: Icons.public_rounded, tooltip: T.s('communityBrowse'), onPressed: () => openCommunity(context)),
+          RoundIconButton(icon: Icons.add_rounded, tooltip: T.s('addSub'), filled: true, onPressed: () => showAddSub(context)),
         ],
       ],
-      sideWidth: 480,
+      side: [
+        if (wide)
+          shown == null
+              ? Glass(child: Text(T.s('pickToSee'), style: Type.secondary))
+              : Glass(
+                  child: StatefulBuilder(
+                    builder: (ctx, setPane) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(shown.name, style: Type.title),
+                        const SizedBox(height: Space.s),
+                        configDetails(context, shown, setPane, close: () => setState(() => _focus = null), alive: () => mounted),
+                      ],
+                    ),
+                  ),
+                ),
+      ],
       children: [
-        if (s.network != null)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.wifi_rounded, size: 14, color: X.muted),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text('${s.network!['name'] ?? ''} · ${s.network!['asn'] ?? ''}', style: Type.secondary, overflow: TextOverflow.ellipsis),
-              ),
-            ],
-          ),
         if (sub == null) ...[
           const SizedBox(height: 48),
           HomeEmptyState(onAdd: () => showAddSub(context)),
+          ..._homeAlerts(context, s, captive: _captive, first: true),
         ] else ...[
-          const SizedBox(height: Space.l),
-          Center(
-            child: PowerButton(
-              on: s.connected,
-              busy: s.busy,
-              label: s.connected ? T.s('disconnect') : T.s('connect'),
-              onTap: s.busy ? null : s.toggle,
-            ),
-          ),
-          const SizedBox(height: Space.s),
-          HomeStatusText(state: s),
-          const SizedBox(height: Space.xl),
-          Segmented(
-            labels: [T.s('auto'), T.s('pick')],
-            selected: s.settings.selected == null ? 0 : 1,
-            onSelect: (i) => i == 0 ? s.select(null) : widget.onOpenConfigs(),
-          ),
-          const SizedBox(height: Space.m),
-          _UsingNow(state: s, up: _upRate, down: _downRate),
-        ],
-        if (s.update != null && s.settings.updateMode != 'off') ...[
-          const SizedBox(height: Space.m),
-          Glass(
-            child: Row(
+          // 1. Realistic interactive vector map with country borders & connect animations.
+          ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.card),
+            child: Stack(
               children: [
-                Icon(Icons.system_update_rounded, color: X.accent),
-                const SizedBox(width: Space.m),
-                Expanded(child: Text(T.s('updateAvailable', {'v': s.update!['latest'] ?? ''}), style: Type.body)),
-                TextButton(onPressed: () => updateNow(context), child: Text(T.s('updateShort'))),
-              ],
-            ),
-          ),
-        ],
-        if (sub != null && quotaWarning(sub) != null) ...[
-          const SizedBox(height: Space.m),
-          Notice(quotaWarning(sub)!, color: X.warn, icon: Icons.data_usage_rounded),
-        ],
-        if (_captive && !s.connected) ...[
-          const SizedBox(height: Space.m),
-          Glass(
-            child: Row(
-              children: [
-                Icon(Icons.wifi_password_rounded, color: X.warn),
-                const SizedBox(width: Space.m),
-                Expanded(child: Text(T.s('captiveHint'), style: Type.secondary)),
-                TextButton(
-                  onPressed: () => launchUrl(Uri.parse('http://neverssl.com'), mode: LaunchMode.externalApplication),
-                  child: Text(T.s('captiveSignIn')),
+                RouteMap(
+                  state: s,
+                  framed: false,
+                  showRoutes: false,
+                  height: mapHeight,
+                  selectedCountry: _countryFilter,
+                  onPickCountry: (cc) => _pickCountry(s, cc),
                 ),
+                PositionedDirectional(start: Space.m, top: Space.m, child: _StatusPill(state: s)),
               ],
             ),
           ),
-        ],
-        if (s.connected && (s.status['error'] as String?)?.isNotEmpty == true) ...[
           const SizedBox(height: Space.m),
-          Notice(s.status['error'] as String, color: X.warn, icon: Icons.info_outline_rounded),
+
+          // 2. Compact dashboard strip: connect button, live stats, ISP/ASN, and usage.
+          _DashboardCard(state: s, sub: sub, downRate: _downRate, upRate: _upRate),
+
+          // Most urgent alert banner (if any).
+          ..._homeAlerts(context, s, captive: _captive, first: true),
+
+          // 3. Inline horizontal country list (no popup sheet).
+          const SizedBox(height: Space.m),
+          CountryStrip(
+            state: s,
+            countryFilter: _countryFilter,
+            onSelectAuto: () => _selectAuto(s),
+            onSelectCountry: (loc) => _pickCountry(s, loc.cc),
+          ),
+
+          // 4. Vertical list of all available configs (filtered by country chip when active).
+          ConfigListSection(
+            state: s,
+            filter: _filter,
+            countryFilter: _countryFilter,
+            onFilterChanged: (i) => setState(() => _filter = i),
+            onClearCountry: () => setState(() => _countryFilter = null),
+            onFocusConfig: (id) => setState(() => _focus = id),
+          ),
         ],
-        if (s.error != null) ...[const SizedBox(height: Space.m), Notice(s.error!)],
       ],
     );
   }
+}
+
+/// Connected or not, and for how long, as a compact pill over the map.
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.state});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = state.connected;
+    final since = (state.status['since'] as num?)?.toInt() ?? 0;
+    final elapsed = since > 0 ? DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(since * 1000)) : Duration.zero;
+    final text = state.busy
+        ? T.s('connecting')
+        : on
+        ? '${T.s('connected')} · ${fmtDuration(elapsed)}'
+        : T.s('notConnected');
+    return Glass(
+      radius: Radii.bar,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Dot(on ? X.accent : (state.busy ? X.warn : X.muted)),
+          const SizedBox(width: 8),
+          Text(text, style: Type.secondary.copyWith(color: X.text, fontFeatures: const [FontFeature.tabularFigures()])),
+        ],
+      ),
+    );
+  }
+}
+
+/// Single compact dashboard card below the map:
+/// - Top row: Connect button + status/active target + live download/upload speeds & ping.
+/// - Bottom row: ISP / ASN + subscription usage & expiry bar (tap to open UsagePage).
+class _DashboardCard extends StatelessWidget {
+  const _DashboardCard({required this.state, required this.sub, required this.downRate, required this.upRate});
+  final AppState state;
+  final Sub sub;
+  final double downRate, upRate;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state;
+    final on = s.connected;
+    final active = s.activeConfig;
+    final delay = active == null ? null : s.delayOf(active.id);
+    final here = currentLocation(s);
+    final target = s.settings.selected == null
+        ? (on && here != null ? '${T.s('auto')} · ${flagEmoji(here.cc)} ${here.cc}' : T.s('auto'))
+        : (active?.name ?? sub.configs.where((c) => c.id == s.settings.selected).firstOrNull?.name ?? T.s('pick'));
+
+    final n = s.network;
+    final netText = n != null
+        ? [if ((n['name'] as String?)?.isNotEmpty == true) n['name'], if ((n['asn'] as String?)?.isNotEmpty == true) n['asn']].join(' · ')
+        : (sub.network ?? '');
+
+    final u = sub.usage;
+    final days = u.daysLeft;
+    final usageColor = u.fraction >= 1 ? X.bad : (u.fraction >= 0.85 ? X.warn : X.accent);
+    final usageText = [
+      u.quota > 0 ? T.s('ofQuota', {'used': fmtBytes(u.used), 'quota': fmtBytes(u.quota)}) : T.s('used', {'used': fmtBytes(u.used)}),
+      if (days != null) (days < 0 ? T.s('expired') : T.s('expiresIn', {'n': days})),
+    ].join(' · ');
+
+    return Glass(
+      padding: const EdgeInsets.all(Space.m),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 68,
+                height: 68,
+                child: FittedBox(
+                  child: PowerButton(
+                    on: on,
+                    busy: s.busy,
+                    label: on ? T.s('disconnect') : T.s('connect'),
+                    onTap: s.busy ? null : s.toggle,
+                  ),
+                ),
+              ),
+              const SizedBox(width: Space.m),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.busy ? T.s('connecting') : (on ? T.s('connected') : T.s('notConnected')),
+                      style: Type.headline.copyWith(color: on ? X.accent : X.text),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      on
+                          ? [target, if (delay != null && delay > 0) '$delay ms'].join(' · ')
+                          : s.pausedUntil > DateTime.now().millisecondsSinceEpoch
+                          ? T.s('pausedUntil', {'t': TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(s.pausedUntil)).format(context)})
+                          : target,
+                      style: Type.secondary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Space.s),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.arrow_downward_rounded, size: 13, color: on ? X.accent : X.muted),
+                      const SizedBox(width: 2),
+                      Text(
+                        on ? '${fmtBytes(downRate)}/s' : '0 B/s',
+                        style: Type.number.copyWith(fontSize: 12.5, color: on ? X.text : X.muted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.arrow_upward_rounded, size: 13, color: on ? X.blue : X.muted),
+                      const SizedBox(width: 2),
+                      Text(
+                        on ? '${fmtBytes(upRate)}/s' : '0 B/s',
+                        style: Type.number.copyWith(fontSize: 12.5, color: on ? X.text : X.muted),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.m),
+          const Divider(),
+          const SizedBox(height: Space.s),
+          InkWell(
+            borderRadius: BorderRadius.circular(Radii.s),
+            onTap: () => pushPage(context, AppScope(state: s, child: const UsagePage())),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      if (netText.isNotEmpty) ...[
+                        Icon(Icons.wifi_rounded, size: 13, color: X.muted),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(netText, style: Type.caption, overflow: TextOverflow.ellipsis),
+                        ),
+                        const SizedBox(width: Space.m),
+                      ],
+                      Expanded(
+                        child: Text(
+                          usageText,
+                          textAlign: netText.isEmpty ? TextAlign.start : TextAlign.end,
+                          style: Type.caption.copyWith(color: days != null && days < 3 ? X.warn : X.muted),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (u.quota > 0) ...[
+                    const SizedBox(height: 6),
+                    Bar(fraction: u.fraction, color: usageColor, height: 4),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What needs attention, most urgent first: an error, a captive portal, nearly out of data or
+/// time, an update. [first] keeps only the most urgent.
+List<Widget> _homeAlerts(BuildContext context, AppState s, {required bool captive, bool first = false}) {
+  final sub = s.sub;
+  final out = <Widget>[];
+  if (s.error != null) out.add(Notice(s.error!));
+  if (s.connected && (s.status['error'] as String?)?.isNotEmpty == true) {
+    out.add(Notice(s.status['error'] as String, color: X.warn, icon: Icons.info_outline_rounded));
+  }
+  if (captive && !s.connected) {
+    out.add(
+      Glass(
+        child: Row(
+          children: [
+            Icon(Icons.wifi_password_rounded, color: X.warn),
+            const SizedBox(width: Space.m),
+            Expanded(child: Text(T.s('captiveHint'), style: Type.secondary)),
+            TextButton(
+              onPressed: () => launchUrl(Uri.parse('http://neverssl.com'), mode: LaunchMode.externalApplication),
+              child: Text(T.s('captiveSignIn')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+  final quota = sub == null ? null : quotaWarning(sub);
+  if (quota != null) out.add(Notice(quota, color: X.warn, icon: Icons.data_usage_rounded));
+  if (s.update != null && s.settings.updateMode != 'off') {
+    out.add(
+      Glass(
+        child: Row(
+          children: [
+            Icon(Icons.system_update_rounded, color: X.accent),
+            const SizedBox(width: Space.m),
+            Expanded(child: Text(T.s('updateAvailable', {'v': s.update!['latest'] ?? ''}), style: Type.body)),
+            TextButton(onPressed: () => updateNow(context), child: Text(T.s('updateShort'))),
+          ],
+        ),
+      ),
+    );
+  }
+  final shown = first ? out.take(1) : out;
+  return [
+    for (final w in shown) ...[const SizedBox(height: Space.m), w],
+  ];
 }
 
 /// Nearly out of data or time on the subscription.
@@ -404,153 +653,6 @@ class HomeEmptyState extends StatelessWidget {
               label: Text(T.s('scanQr')),
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-class HomeStatusText extends StatelessWidget {
-  const HomeStatusText({super.key, required this.state});
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final on = state.connected;
-    final since = (state.status['since'] as num?)?.toInt() ?? 0;
-    final elapsed = since > 0 ? DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(since * 1000)) : Duration.zero;
-    final sub = state.busy
-        ? T.s('connecting')
-        : on
-        ? '${fmtDuration(elapsed)} · ${state.settings.selected == null ? T.s('auto') : (state.activeConfig?.name ?? '')}'
-        : state.pausedUntil > DateTime.now().millisecondsSinceEpoch
-        ? T.s('pausedUntil', {'t': TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(state.pausedUntil)).format(context)})
-        : T.s('tapToConnect');
-    return Column(
-      children: [
-        AnimatedSwitcher(
-          duration: Motion.normal,
-          child: Text(
-            on ? T.s('connected') : T.s('notConnected'),
-            key: ValueKey(on),
-            style: Type.statusBig.copyWith(color: on ? X.accent : X.text),
-          ),
-        ),
-        const SizedBox(height: Space.xs),
-        Text(sub, style: Type.secondary.copyWith(fontSize: 14, fontFeatures: const [FontFeature.tabularFigures()])),
-      ],
-    );
-  }
-}
-
-class _UsingNow extends StatelessWidget {
-  const _UsingNow({required this.state, required this.up, required this.down});
-  final AppState state;
-  final double up, down;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = state.activeConfig;
-    final delay = c == null ? null : state.delayOf(c.id);
-    final alive = ((state.status['outbounds'] as List?) ?? [])
-        .map((o) => o as Map)
-        .where((o) => o['alive'] == true && o['id'] != c?.id)
-        .map((o) => state.sub?.configs.where((x) => x.id == o['id']).firstOrNull?.label ?? o['id'])
-        .take(2)
-        .toList();
-    return Glass(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(T.s('usingNow').toUpperCase(), style: Type.overline),
-                    const SizedBox(height: 2),
-                    AnimatedSwitcher(
-                      duration: Motion.normal,
-                      child: Text(state.connected ? (c?.label ?? '—') : '—', key: ValueKey(c?.id), style: Type.headline),
-                    ),
-                  ],
-                ),
-              ),
-              if (state.connected && delay != null && delay > 0) Text('$delay ms', style: Type.number.copyWith(color: X.accent)),
-            ],
-          ),
-          if (state.connected && alive.isNotEmpty) ...[
-            const SizedBox(height: Space.s),
-            Text('${T.s('bestHere')} ${T.s('nextIfDrops', {'next': alive.join(', ')})}', style: Type.secondary),
-          ],
-          const SizedBox(height: Space.m),
-          const Divider(),
-          const SizedBox(height: Space.s),
-          Row(
-            children: [
-              Expanded(
-                child: _Stat(label: T.s('down'), value: '${fmtBytes(down)}/s'),
-              ),
-              Expanded(
-                child: _Stat(label: T.s('up'), value: '${fmtBytes(up)}/s'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat({required this.label, required this.value});
-  final String label, value;
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(label, style: Type.caption),
-      const SizedBox(height: 2),
-      Text(value, style: Type.stat),
-    ],
-  );
-}
-
-class UsageCard extends StatelessWidget {
-  const UsageCard({super.key, required this.sub});
-  final Sub sub;
-
-  @override
-  Widget build(BuildContext context) {
-    final u = sub.usage;
-    final days = u.daysLeft;
-    final resets = u.resets > 0 ? DateTime.fromMillisecondsSinceEpoch(u.resets * 1000).difference(DateTime.now()).inDays : null;
-    final color = u.fraction >= 1 ? X.bad : (u.fraction >= 0.85 ? X.warn : X.accent);
-    return Glass(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  u.quota > 0 ? T.s('ofQuota', {'used': fmtBytes(u.used), 'quota': fmtBytes(u.quota)}) : T.s('used', {'used': fmtBytes(u.used)}),
-                  style: Type.bodyStrong,
-                ),
-              ),
-              if (resets != null) Text(T.s('resetsIn', {'n': resets}), style: Type.secondary),
-            ],
-          ),
-          if (u.quota > 0) ...[const SizedBox(height: Space.s), Bar(fraction: u.fraction, color: color)],
-          const SizedBox(height: Space.s),
-          Text(
-            [
-              if (u.devices > 0) T.s('devices', {'n': u.devices}),
-              days == null ? T.s('neverExpires') : (days < 0 ? T.s('expired') : T.s('expiresIn', {'n': days})),
-            ].join(' · '),
-            style: Type.secondary.copyWith(color: days != null && days < 3 ? X.warn : X.muted),
-          ),
         ],
       ),
     );
