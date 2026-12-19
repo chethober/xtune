@@ -35,15 +35,24 @@ Future<void> settle(WidgetTester tester, [int ms = 700]) async {
 
 /// Scrolls [f] into view and clear of the floating tab bar, so a tap lands on it.
 Future<void> reveal(WidgetTester tester, Finder f) async {
-  if (f.evaluate().isEmpty) {
-    // lists build their rows lazily: scroll the visible one until it appears
-    await tester.dragUntilVisible(f, find.byType(Scrollable).hitTestable().first, const Offset(0, -250));
+  final scrollable = find.byType(Scrollable).hitTestable();
+  if (f.evaluate().isEmpty && scrollable.evaluate().isNotEmpty) {
+    // lists build their rows lazily: look down first, then back up if needed
+    try {
+      await tester.dragUntilVisible(f, scrollable.first, const Offset(0, -250));
+    } on StateError {
+      await tester.dragUntilVisible(f, scrollable.first, const Offset(0, 250));
+    }
   }
   await tester.ensureVisible(f.first);
   await settle(tester, 300);
   final y = tester.getCenter(f.first).dy;
   final h = tester.view.physicalSize.height / tester.view.devicePixelRatio;
-  if (y > h - 180) {
+  if (y < 80 && scrollable.evaluate().isNotEmpty) {
+    // Home keeps its scroll offset in the IndexedStack; Disconnect can sit above the fold
+    await tester.drag(scrollable.first, Offset(0, 120 - y));
+    await settle(tester, 400);
+  } else if (y > h - 180) {
     await tester.drag(f.first, Offset(0, -(y - h / 2)));
     await settle(tester, 500);
   }
@@ -201,6 +210,7 @@ void main() {
 
     await tester.tap(find.text('Home').first);
     await settle(tester);
+    await reveal(tester, find.bySemanticsLabel('Disconnect'));
     await tester.tap(find.bySemanticsLabel('Disconnect'));
     await waitFor(tester, find.text('Not connected'));
   });
