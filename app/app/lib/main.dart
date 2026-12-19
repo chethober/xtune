@@ -27,8 +27,14 @@ void main() async {
   });
   final state = AppState(CoreClient.instance);
   // errors the app carries on after go to the crash log (Settings → Diagnostics)
+  // keep the previous handler so integration tests can still finish after a failure
+  final previousOnError = FlutterError.onError;
   FlutterError.onError = (d) {
-    FlutterError.presentError(d);
+    if (previousOnError != null) {
+      previousOnError(d);
+    } else {
+      FlutterError.presentError(d);
+    }
     unawaited(state.recordError('flutter${d.context != null ? ': ${d.context}' : ''}', d.exception, d.stack));
   };
   PlatformDispatcher.instance.onError = (e, st) {
@@ -37,7 +43,8 @@ void main() async {
   };
   await state.init();
   runApp(XtuneApp(state: state));
-  DesktopTray.init(state);
+  // the desktop integration test needs the process to exit when the window closes
+  if (Platform.environment['XTUNE_INTEGRATION_TEST'] != '1') DesktopTray.init(state);
 }
 
 String? _look;
