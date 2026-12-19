@@ -82,173 +82,87 @@ Location? currentLocation(AppState s) {
   return all.where((l) => l.holds(id)).firstOrNull;
 }
 
-/// One row that says where you exit and opens the picker. Replaces the Auto / Pick switch and the
-/// trip to the Configs tab for the common case.
-class LocationBar extends StatelessWidget {
-  const LocationBar({super.key, required this.state, required this.onAllConfigs});
+/// Inline horizontal strip of exit locations: Auto plus every country available in the
+/// subscription, with no popup sheet. Tapping Auto picks Auto and shows all configs; tapping a
+/// country picks its fastest config and filters the vertical config list below to that country.
+class CountryStrip extends StatelessWidget {
+  const CountryStrip({
+    super.key,
+    required this.state,
+    required this.countryFilter,
+    required this.onSelectAuto,
+    required this.onSelectCountry,
+  });
+
   final AppState state;
-  final VoidCallback onAllConfigs;
+  final String? countryFilter;
+  final VoidCallback onSelectAuto;
+  final ValueChanged<Location> onSelectCountry;
 
   @override
   Widget build(BuildContext context) {
     final s = state;
-    final auto = s.settings.selected == null;
+    final places = locationsOf(s);
+    final activeId = s.connected ? s.activeConfig?.id : null;
+    final autoSelected = s.settings.selected == null && countryFilter == null;
     final here = currentLocation(s);
-    final ms = here?.ms;
-    final title = auto ? T.s('auto') : (here != null ? here.cc : (s.activeConfig?.label ?? T.s('pick')));
-    final subtitle = auto
-        ? (s.connected && here != null ? '${flagEmoji(here.cc)} ${here.cc}' : T.s('bestHere'))
-        : (here != null ? T.s('nRoutes', {'n': here.configCount}) : '');
-    return Glass(
-      radius: Radii.l,
-      padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.m),
-      onTap: () => showLocationSheet(context, s, onAllConfigs: onAllConfigs),
+
+    final autoMeta = s.settings.selected == null && s.connected && here != null
+        ? [
+            here.cc,
+            if (here.ms != null && here.ms! > 0) '${here.ms} ms',
+          ].join(' · ')
+        : '';
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
       child: Row(
         children: [
-          Text(auto ? '✨' : (here != null ? flagEmoji(here.cc) : '🌐'), style: const TextStyle(fontSize: 26)),
-          const SizedBox(width: Space.m),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(T.s('location').toUpperCase(), style: Type.overline),
-                const SizedBox(height: 2),
-                Text(title, style: Type.headline, overflow: TextOverflow.ellipsis),
-                if (subtitle.isNotEmpty) Text(subtitle, style: Type.caption, overflow: TextOverflow.ellipsis),
-              ],
-            ),
+          _CountryChip(
+            leading: '✨',
+            label: T.s('auto'),
+            meta: autoMeta,
+            dot: autoSelected && s.connected ? X.accent : null,
+            selected: autoSelected,
+            blocked: false,
+            onTap: onSelectAuto,
           ),
-          if (s.connected && ms != null && ms > 0) ...[Text('$ms ms', style: Type.number.copyWith(color: X.accent)), const SizedBox(width: Space.s)],
-          Icon(Icons.expand_more_rounded, color: X.muted),
+          for (final l in places) ...[
+            const SizedBox(width: Space.s),
+            _CountryChip(
+              leading: flagEmoji(l.cc),
+              label: l.cc,
+              meta: switch (l.ms) {
+                int m when m > 0 => '$m ms',
+                int m when m < 0 => '—',
+                _ => '${l.configCount}',
+              },
+              dot: l.holds(activeId) ? X.accent : (l.relay ? X.blue : null),
+              selected: countryFilter == l.cc || (countryFilter == null && l.holds(s.settings.selected)),
+              blocked: l.ms != null && l.ms! < 0,
+              onTap: l.pickId == null ? null : () => onSelectCountry(l),
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// The location picker: the map on top (tap a place), then Auto and every place with its delay.
-/// "All configs" goes to the Configs tab for the rest (hidden, handoff, per-config tweaks).
-Future<void> showLocationSheet(BuildContext context, AppState s, {required VoidCallback onAllConfigs, bool withMap = true}) {
-  var query = '';
-  return showXSheet<void>(
-    context,
-    title: T.s('location'),
-    padded: false,
-    builder: (ctx, setSheet) {
-      void pick(String? id) {
-        Navigator.pop(ctx);
-        s.select(id);
-      }
-
-      final all = locationsOf(s);
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (withMap && all.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Space.m, 0, Space.m, Space.s),
-              child: RouteMap(
-                state: s,
-                framed: false,
-                showRoutes: false,
-                height: 210,
-                onPickCountry: (cc) {
-                  final l = all.where((x) => x.cc == cc).firstOrNull;
-                  final id = l?.pickId;
-                  if (id != null) pick(id);
-                },
-              ),
-            ),
-          if (all.length > 8)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Space.l, Space.xs, Space.l, Space.s),
-              child: TextField(
-                decoration: InputDecoration(
-                  hintText: T.s('searchLocations'),
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  isDense: true,
-                ),
-                onChanged: (v) => setSheet(() => query = v),
-              ),
-            ),
-          ...locationRows(s, onPick: pick, query: query),
-          const SizedBox(height: Space.xs),
-          ListTile(
-            contentPadding: const EdgeInsetsDirectional.only(start: Space.l, end: Space.s),
-            leading: const Icon(Icons.list_rounded),
-            title: Text(T.s('allConfigs')),
-            trailing: Icon(Icons.chevron_right_rounded, color: X.muted),
-            onTap: () {
-              Navigator.pop(ctx);
-              onAllConfigs();
-            },
-          ),
-        ],
-      );
-    },
-  );
-}
-
-/// Auto, then the places: the rows the picker and the home screen's list share. [onPick] gets a
-/// config's ID, or null for Auto. [limit] keeps the first few places; [query] filters them.
-List<Widget> locationRows(AppState s, {required void Function(String? id) onPick, int? limit, String query = ''}) {
-  final all = locationsOf(s);
-  final q = query.trim().toLowerCase();
-  var places = q.isEmpty ? all : all.where((l) => l.cc.toLowerCase().contains(q)).toList();
-  if (limit != null && places.length > limit) places = places.take(limit).toList();
-  final active = s.connected ? s.activeConfig?.id : null;
-  return [
-    if (q.isEmpty)
-      LocationRow(
-        leading: '✨',
-        title: T.s('auto'),
-        meta: s.settings.selected == null && s.connected ? T.s('bestHere') : T.s('autoPick'),
-        trailing: '',
-        dot: X.accent,
-        selected: s.settings.selected == null,
-        onTap: () => onPick(null),
-      ),
-    for (final l in places)
-      LocationRow(
-        leading: flagEmoji(l.cc),
-        title: l.cc,
-        meta: [
-          T.s('nRoutes', {'n': l.configCount}),
-          if (l.relay) T.s('relayHop'),
-        ].join(' · '),
-        trailing: switch (l.ms) {
-          null => '',
-          int m when m < 0 => '—',
-          int m => '$m ms',
-        },
-        dot: l.holds(active)
-            ? X.accent
-            : switch (l.ms) {
-                int m when m < 0 => X.bad,
-                _ => X.muted,
-              },
-        selected: l.holds(s.settings.selected),
-        onTap: l.pickId == null ? null : () => onPick(l.pickId),
-      ),
-  ];
-}
-
-/// One row of a place (or Auto): its flag, name, what it holds, its delay and whether it is picked.
-class LocationRow extends StatelessWidget {
-  const LocationRow({
-    super.key,
+class _CountryChip extends StatelessWidget {
+  const _CountryChip({
     required this.leading,
-    required this.title,
+    required this.label,
     required this.meta,
-    required this.trailing,
     required this.dot,
     required this.selected,
+    required this.blocked,
     required this.onTap,
   });
-  final String leading, title, meta, trailing;
-  final Color dot;
-  final bool selected;
+
+  final String leading, label, meta;
+  final Color? dot;
+  final bool selected, blocked;
   final VoidCallback? onTap;
 
   @override
@@ -256,28 +170,44 @@ class LocationRow extends StatelessWidget {
     return Semantics(
       selected: selected,
       button: true,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          color: selected ? X.accent.withValues(alpha: 0.12) : null,
-          padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.m),
-          child: Row(
-            children: [
-              Text(leading, style: const TextStyle(fontSize: 24)),
-              const SizedBox(width: Space.m),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: Type.bodyStrong, overflow: TextOverflow.ellipsis),
-                    if (meta.isNotEmpty) Text(meta, style: Type.caption, overflow: TextOverflow.ellipsis),
-                  ],
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.l),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: Motion.fast,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: selected ? X.accent.withValues(alpha: 0.16) : X.glass,
+              borderRadius: BorderRadius.circular(Radii.l),
+              border: Border.all(color: selected ? X.accent.withValues(alpha: 0.65) : X.edge),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(leading, style: const TextStyle(fontSize: 16)),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: Type.bodyStrong.copyWith(fontSize: 14, color: selected ? X.accent : X.text),
                 ),
-              ),
-              if (trailing.isNotEmpty) Text(trailing, style: Type.number.copyWith(color: trailing == '—' ? X.bad : X.text)),
-              const SizedBox(width: Space.s),
-              selected ? Icon(Icons.check_rounded, color: X.accent, size: 20) : Dot(dot, size: 8),
-            ],
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    meta,
+                    style: Type.number.copyWith(
+                      fontSize: 12,
+                      color: blocked ? X.bad : (selected ? X.accent : X.muted),
+                    ),
+                  ),
+                ],
+                if (dot != null) ...[
+                  const SizedBox(width: 6),
+                  Dot(dot!, size: 7),
+                ],
+              ],
+            ),
           ),
         ),
       ),
