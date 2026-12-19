@@ -67,10 +67,14 @@ void main() {
     expect(find.text('MCI · AS197207'), findsOneWidget);
     expect(find.textContaining('18.0 GB of 50.0 GB'), findsOneWidget);
 
-    // 3. Inline horizontal country strip (no popup sheet)
-    expect(find.byType(CountryStrip), findsOneWidget);
-    expect(find.text('Auto'), findsOneWidget);
-    expect(find.text('DE'), findsOneWidget);
+    // 3. Inline horizontal country strip (no popup sheet). Disconnected Auto
+    // mode also shows "Auto" on the dashboard card, so strip lookups stay scoped.
+    final strip = find.byType(CountryStrip);
+    Finder stripText(String text) => find.descendant(of: strip, matching: find.text(text));
+    expect(strip, findsOneWidget);
+    expect(stripText('Auto'), findsOneWidget);
+    expect(find.text('Auto'), findsNWidgets(2), reason: 'dashboard target and Auto chip');
+    expect(stripText('DE'), findsOneWidget);
 
     // 4. Vertical list of all available configs below the country strip
     expect(find.byType(ConfigRowCard), findsNWidgets(5));
@@ -79,23 +83,34 @@ void main() {
     expect(find.text('no flag here'), findsOneWidget);
 
     // Tapping DE in CountryStrip selects its best config AND filters the list below
-    await t.tap(find.text('DE'));
+    await t.tap(stripText('DE'));
     await settle(t);
     expect(s.settings.selected, 'b', reason: 'DE is the XHTTP config');
     expect(find.byType(ConfigRowCard), findsOneWidget);
-    expect(find.text('🇩🇪 XHTTP'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(ConfigRowCard), matching: find.text('🇩🇪 XHTTP')),
+      findsOneWidget,
+    );
+    expect(find.text('🇩🇪 XHTTP'), findsNWidgets(2), reason: 'dashboard target and the filtered config row');
     expect(find.text('🇫🇷 Hysteria2'), findsNothing);
+    expect(stripText('Auto'), findsOneWidget);
+    expect(find.text('Auto'), findsOneWidget, reason: 'dashboard now shows the picked config');
+    expect(t.takeException(), isNull, reason: 'the filtered configs header should fit on a phone');
 
     // Tapping Auto resets selection to Auto and restores all configs
-    await t.tap(find.text('Auto'));
+    await t.tap(stripText('Auto'));
     await settle(t);
     expect(s.settings.selected, isNull);
     expect(find.byType(ConfigRowCard), findsNWidgets(5));
     expect(find.text('🇫🇷 Hysteria2'), findsOneWidget);
     expect(find.text('no flag here'), findsOneWidget);
+    expect(find.text('Auto'), findsNWidgets(2));
 
     // Long-pressing a config opens its details sheet
-    await t.longPress(find.text('🇩🇪 XHTTP'));
+    final xhttp = find.descendant(of: find.byType(ConfigRowCard), matching: find.text('🇩🇪 XHTTP'));
+    await t.ensureVisible(xhttp);
+    await settle(t);
+    await t.longPress(xhttp);
     await settle(t);
     expect(find.text('Test'), findsOneWidget);
     expect(t.takeException(), isNull);

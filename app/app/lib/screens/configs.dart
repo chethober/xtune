@@ -138,9 +138,12 @@ class ConfigListSection extends StatelessWidget {
               Expanded(
                 child: Row(
                   children: [
-                    Text(
-                      (countryFilter == null ? T.s('configs') : '${T.s('configs')} · $countryFilter').toUpperCase(),
-                      style: Type.overline,
+                    Flexible(
+                      child: Text(
+                        (countryFilter == null ? T.s('configs') : '${T.s('configs')} · $countryFilter').toUpperCase(),
+                        style: Type.overline,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     const SizedBox(width: Space.xs),
                     Text('(${rows.length})', style: Type.caption),
