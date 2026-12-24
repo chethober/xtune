@@ -25,13 +25,14 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _lastUp = 0, _lastDown = 0;
   double _upRate = 0, _downRate = 0;
   DateTime _lastAt = DateTime.now();
   Timer? _tick;
   bool _captive = false;
   int _ticks = 0;
+  bool _foreground = true;
 
   int _filter = 0;
   String? _countryFilter;
@@ -40,18 +41,40 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _rates());
+    WidgetsBinding.instance.addObserver(this);
+    _startTick();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final on = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (_foreground == on) return;
+    _foreground = on;
+    if (on) {
+      _startTick();
+    } else {
+      _tick?.cancel();
+      _tick = null;
+    }
+  }
+
+  void _startTick() {
+    _tick?.cancel();
+    if (!_foreground) return;
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _rates());
+  }
+
   void _rates() {
-    if (!mounted) return;
-    final s = AppScope.of(context);
+    if (!mounted || !_foreground) return;
+    if (!TickerMode.valuesOf(context).enabled) return;
+    final s = AppScope.of(context, listen: false);
     if (_ticks++ % 5 == 0 && !s.connected) {
       s.captivePortal().then((v) {
         if (mounted && v != _captive) setState(() => _captive = v);
@@ -61,15 +84,19 @@ class _HomeScreenState extends State<HomeScreen> {
     final up = (st['up'] as num?)?.toInt() ?? 0, down = (st['down'] as num?)?.toInt() ?? 0;
     final now = DateTime.now();
     final secs = now.difference(_lastAt).inMilliseconds / 1000;
+    var upRate = _upRate, downRate = _downRate;
     if (secs > 0 && up >= _lastUp && down >= _lastDown) {
-      setState(() {
-        _upRate = (up - _lastUp) / secs;
-        _downRate = (down - _lastDown) / secs;
-      });
+      upRate = (up - _lastUp) / secs;
+      downRate = (down - _lastDown) / secs;
     }
     _lastUp = up;
     _lastDown = down;
     _lastAt = now;
+    if ((upRate - _upRate).abs() < 0.5 && (downRate - _downRate).abs() < 0.5) return;
+    setState(() {
+      _upRate = upRate;
+      _downRate = downRate;
+    });
   }
 
   void _pickCountry(AppState s, String cc) {
@@ -102,6 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ? null
         : all.where((c) => c.id == _focus).firstOrNull ?? s.activeConfig ?? all.where((c) => c.id == s.settings.selected).firstOrNull;
     final mapHeight = wide ? 290.0 : 256.0;
+    final rows = sub == null ? const <ConfigRowData>[] : buildConfigRows(s, filter: _filter, countryFilter: _countryFilter);
 
     return XPage(
       title: 'xtune',
@@ -116,6 +144,15 @@ class _HomeScreenState extends State<HomeScreen> {
           RoundIconButton(icon: Icons.add_rounded, tooltip: T.s('addSub'), filled: true, onPressed: () => showAddSub(context)),
         ],
       ],
+      itemCount: sub == null ? 0 : rows.length,
+      itemBuilder: sub == null
+          ? null
+          : (context, i) => configRowCard(
+                context,
+                s,
+                rows[i],
+                onFocusConfig: (id) => setState(() => _focus = id),
+              ),
       side: [
         if (wide)
           shown == null
@@ -140,20 +177,22 @@ class _HomeScreenState extends State<HomeScreen> {
           ..._homeAlerts(context, s, captive: _captive, first: true),
         ] else ...[
           // 1. Realistic interactive vector map with country borders & connect animations.
-          ClipRRect(
-            borderRadius: BorderRadius.circular(Radii.card),
-            child: Stack(
-              children: [
-                RouteMap(
-                  state: s,
-                  framed: false,
-                  showRoutes: false,
-                  height: mapHeight,
-                  selectedCountry: _countryFilter,
-                  onPickCountry: (cc) => _pickCountry(s, cc),
-                ),
-                PositionedDirectional(start: Space.m, top: Space.m, child: _StatusPill(state: s)),
-              ],
+          RepaintBoundary(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(Radii.card),
+              child: Stack(
+                children: [
+                  RouteMap(
+                    state: s,
+                    framed: false,
+                    showRoutes: false,
+                    height: mapHeight,
+                    selectedCountry: _countryFilter,
+                    onPickCountry: (cc) => _pickCountry(s, cc),
+                  ),
+                  PositionedDirectional(start: Space.m, top: Space.m, child: _StatusPill(state: s)),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: Space.m),
@@ -178,6 +217,8 @@ class _HomeScreenState extends State<HomeScreen> {
             state: s,
             filter: _filter,
             countryFilter: _countryFilter,
+            rows: rows,
+            showRows: false,
             onFilterChanged: (i) => setState(() => _filter = i),
             onClearCountry: () => setState(() => _countryFilter = null),
             onFocusConfig: (id) => setState(() => _focus = id),
@@ -258,15 +299,17 @@ class _DashboardCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              SizedBox(
-                width: 68,
-                height: 68,
-                child: FittedBox(
-                  child: PowerButton(
-                    on: on,
-                    busy: s.busy,
-                    label: on ? T.s('disconnect') : T.s('connect'),
-                    onTap: s.busy ? null : s.toggle,
+              RepaintBoundary(
+                child: SizedBox(
+                  width: 68,
+                  height: 68,
+                  child: FittedBox(
+                    child: PowerButton(
+                      on: on,
+                      busy: s.busy,
+                      label: on ? T.s('disconnect') : T.s('connect'),
+                      onTap: s.busy ? null : s.toggle,
+                    ),
                   ),
                 ),
               ),

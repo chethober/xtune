@@ -56,12 +56,18 @@ type ProbeOptions struct {
 
 // Job is a check in progress.
 type Job struct {
-	mu      sync.Mutex
-	ID      string
-	Done    bool
-	Results []Result
-	cancel  context.CancelFunc
+	mu         sync.Mutex
+	ID         string
+	Done       bool
+	Results    []Result
+	cancel     context.CancelFunc
+	finishedAt time.Time
 }
+
+const (
+	maxFinishedJobs = 8
+	jobTTL          = 30 * time.Minute
+)
 
 // JobView is a check as the app sees it.
 type JobView struct {
@@ -104,6 +110,7 @@ func StartProbe(p *Profile, o ProbeOptions) *Job {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	jobsMu.Lock()
+	evictJobsLocked(time.Now())
 	jobSeq++
 	j := &Job{ID: strconv.Itoa(jobSeq), cancel: cancel}
 	jobs[j.ID] = j
@@ -148,14 +155,56 @@ func StartProbe(p *Profile, o ProbeOptions) *Job {
 		j.mu.Lock()
 		recordHours(trimAS(o.ASN), j.Results, time.Now())
 		j.Done = true
+		j.finishedAt = time.Now()
 		j.mu.Unlock()
 		cancel()
+		jobsMu.Lock()
+		evictJobsLocked(time.Now())
+		jobsMu.Unlock()
 	}()
 	return j
 }
 
+// evictJobsLocked drops finished jobs past the TTL, then the oldest finished ones over the cap.
+// Running jobs are never removed. jobsMu must be held.
+func evictJobsLocked(now time.Time) {
+	type aged struct {
+		id string
+		at time.Time
+	}
+	var finished []aged
+	for id, j := range jobs {
+		j.mu.Lock()
+		done, at := j.Done, j.finishedAt
+		j.mu.Unlock()
+		if !done {
+			continue
+		}
+		if !at.IsZero() && now.Sub(at) > jobTTL {
+			delete(jobs, id)
+			continue
+		}
+		finished = append(finished, aged{id, at})
+	}
+	if len(finished) <= maxFinishedJobs {
+		return
+	}
+	// Oldest first; a missing timestamp sorts as oldest.
+	for i := 0; i < len(finished); i++ {
+		for k := i + 1; k < len(finished); k++ {
+			if finished[k].at.Before(finished[i].at) {
+				finished[i], finished[k] = finished[k], finished[i]
+			}
+		}
+	}
+	for _, f := range finished[:len(finished)-maxFinishedJobs] {
+		delete(jobs, f.id)
+	}
+}
+
 func GetJob(id string) (JobView, bool) {
 	jobsMu.Lock()
+	evictJobsLocked(time.Now())
 	j := jobs[id]
 	jobsMu.Unlock()
 	if j == nil {

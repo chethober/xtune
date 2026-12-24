@@ -61,6 +61,7 @@ class Glass extends StatelessWidget {
     this.color,
     this.border,
     this.onTap,
+    this.blur = true,
   });
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -68,6 +69,9 @@ class Glass extends StatelessWidget {
   final Color? color;
   final Color? border;
   final VoidCallback? onTap;
+
+  /// Real backdrop blur. Off for list rows: dozens of simultaneous blurs jank the scroll.
+  final bool blur;
 
   @override
   Widget build(BuildContext context) {
@@ -93,6 +97,8 @@ class Glass extends StatelessWidget {
         child: InkWell(borderRadius: r, onTap: onTap, child: body),
       );
     }
+    final clipped = ClipRRect(borderRadius: r, child: body);
+    if (!blur) return clipped;
     return ClipRRect(
       borderRadius: r,
       child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24), child: body),
@@ -155,6 +161,8 @@ class XPage extends StatelessWidget {
     this.onRefresh,
     this.back,
     this.leading,
+    this.itemCount,
+    this.itemBuilder,
   }) : body = null;
 
   /// A page whose body fills the rest of the screen (a console, a log) instead of scrolling.
@@ -163,7 +171,9 @@ class XPage extends StatelessWidget {
       side = const [],
       sidePane = null,
       sideWidth = 400,
-      onRefresh = null;
+      onRefresh = null,
+      itemCount = null,
+      itemBuilder = null;
 
   final String title;
   final String? subtitle;
@@ -182,6 +192,10 @@ class XPage extends StatelessWidget {
   final bool? back;
   final Widget? leading; // in place of the title (the home page's wordmark)
   final Widget? body;
+
+  /// Extra rows after [children], built lazily so a long config list does not inflate every row.
+  final int? itemCount;
+  final NullableIndexedWidgetBuilder? itemBuilder;
 
   Widget _header(BuildContext context, bool back) => Padding(
     padding: EdgeInsets.only(top: Space.l, bottom: Space.m),
@@ -240,18 +254,17 @@ class XPage extends StatelessWidget {
           );
         }
         if (!wide) {
-          final list = ListView(
-            physics: AlwaysScrollableScrollPhysics(),
+          final list = _pageList(
             padding: EdgeInsets.fromLTRB(m, 0, m, bottom),
-            children: [_header(context, back), ...children, ...side],
+            prefix: [_header(context, back), ...children],
+            suffix: side,
           );
           return onRefresh == null ? list : RefreshIndicator(onRefresh: onRefresh!, child: list);
         }
         // the column and the side pane, each scrolling on its own, under one header
-        Widget main = ListView(
-          physics: AlwaysScrollableScrollPhysics(),
+        Widget main = _pageList(
           padding: EdgeInsetsDirectional.fromSTEB(m, 0, Space.xxl / 2, bottom),
-          children: children,
+          prefix: children,
         );
         if (onRefresh != null) main = RefreshIndicator(onRefresh: onRefresh!, child: main);
         return Column(
@@ -281,6 +294,28 @@ class XPage extends StatelessWidget {
             ),
           ],
         );
+      },
+    );
+  }
+
+  Widget _pageList({required EdgeInsetsGeometry padding, required List<Widget> prefix, List<Widget> suffix = const []}) {
+    final extra = itemCount ?? 0;
+    if (extra == 0 || itemBuilder == null) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: padding,
+        children: [...prefix, ...suffix],
+      );
+    }
+    return ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: padding,
+      itemCount: prefix.length + extra + suffix.length,
+      itemBuilder: (context, i) {
+        if (i < prefix.length) return prefix[i];
+        i -= prefix.length;
+        if (i < extra) return itemBuilder!(context, i);
+        return suffix[i - extra];
       },
     );
   }

@@ -152,7 +152,7 @@ class _WorldPaths {
   }
 }
 
-class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin {
+class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _flow = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
   late final AnimationController _connectCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
   late final AnimationController _camCtl = AnimationController(vsync: this, duration: const Duration(milliseconds: 650));
@@ -175,26 +175,40 @@ class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin {
   double _scaleStartZoom = 1.0;
   Offset _scaleStartFocal = Offset.zero;
   Offset _scaleStartPan = Offset.zero;
+  bool _foreground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _timer = Timer.periodic(const Duration(seconds: 30), (_) => _measure(force: true));
     WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _flow.dispose();
     _connectCtl.dispose();
     _camCtl.dispose();
+    _LandCache.clear();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (!_foreground) {
+      _flow.stop();
+    } else if (mounted) {
+      setState(() {});
+    }
   }
 
   /// Times the first hop of every route (again every 30 seconds, or when the routes change).
   Future<void> _measure({bool force = false}) async {
-    if (!mounted || _measuring || !TickerMode.valuesOf(context).enabled) return;
+    if (!mounted || _measuring || !_foreground || !TickerMode.valuesOf(context).enabled) return;
     final hosts = routesOf(widget.state).map((r) => r.host).where((h) => h.isNotEmpty).toSet();
     if (hosts.isEmpty || (!force && hosts.difference(_measured).isEmpty)) return;
     _measuring = true;
@@ -241,6 +255,17 @@ class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin {
 
   bool get _hasUserTransform => (_userZoom - 1.0).abs() > 0.02 || _userPan.distance > 0.25;
 
+  List<MapRoute>? _cachedRoutes;
+
+  /// Reuse the previous list when the routes themselves have not changed, so the painter
+  /// can skip a full redraw on the status poll.
+  List<MapRoute> _stableRoutes(List<MapRoute> next) {
+    final prev = _cachedRoutes;
+    if (prev != null && _sameRouteList(prev, next)) return prev;
+    _cachedRoutes = next;
+    return next;
+  }
+
   /// A tap on the map: first check exit markers within 30px, then check country polygons.
   void _tap(Offset p, Size size, List<MapRoute> routes, MapRoute? active, String? home, Rect cam) {
     final onPick = widget.onPickCountry;
@@ -286,12 +311,12 @@ class _RouteMapState extends State<RouteMap> with TickerProviderStateMixin {
     final active = activeId == null ? null : routes.where((r) => r.configs.any((c) => c.id == activeId)).firstOrNull;
     final pickedId = s.settings.selected;
     final chosen = active != null || pickedId == null ? null : routes.where((r) => r.configs.any((c) => c.id == pickedId)).firstOrNull;
-    final mapRoutes = routes.take(16).toList();
+    final mapRoutes = _stableRoutes(routes.take(16).toList());
     final home = (s.sub?.profile['country'] as String? ?? '').toUpperCase();
     final homeCc = countryPlaces.containsKey(home) ? home : null;
 
-    // Flow animation runs while connected or connecting.
-    final animateFlow = active != null || s.busy;
+    // Flow animation runs while connected or connecting, and only while this map is on screen.
+    final animateFlow = (active != null || s.busy) && _foreground && TickerMode.valuesOf(context).enabled;
     if (animateFlow && !_flow.isAnimating) {
       _flow.repeat();
     } else if (!animateFlow && _flow.isAnimating) {
@@ -666,51 +691,12 @@ class _MapPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
 
-    // Subtle ocean gradient backdrop.
-    final ocean = Paint()
-      ..shader = ui.Gradient.linear(
-        Offset.zero,
-        Offset(0, size.height),
-        [
-          (light ? palette.blue : palette.glowBlue).withValues(alpha: light ? 0.06 : 0.16),
-          Colors.transparent,
-        ],
-      );
-    canvas.drawRect(Offset.zero & size, ocean);
+    canvas.drawPicture(_LandCache.picture(size, cam, v, palette, light));
 
     // World-space vector transform: screen = (world - (left, top)) * k.
     canvas.save();
     canvas.scale(v.k, v.k);
     canvas.translate(-v.left, -v.top);
-
-    // Faint graticule grid (every 30 deg).
-    final gridPaint = Paint()
-      ..color = palette.text.withValues(alpha: light ? 0.045 : 0.04)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.7 / v.k;
-    for (var lon = -180.0; lon <= 180.0; lon += 30.0) {
-      canvas.drawLine(_proj(lon, 82), _proj(lon, -60), gridPaint);
-    }
-    for (var lat = -60.0; lat <= 75.0; lat += 15.0) {
-      final y = -_millerY(lat);
-      canvas.drawLine(Offset(-180, y), Offset(180, y), gridPaint);
-    }
-
-    // All countries: realistic land fill + crisp border lines.
-    canvas.drawPath(
-      world.allLand,
-      Paint()
-        ..color = palette.text.withValues(alpha: light ? 0.08 : 0.095)
-        ..style = PaintingStyle.fill,
-    );
-    canvas.drawPath(
-      world.allLand,
-      Paint()
-        ..color = palette.text.withValues(alpha: light ? 0.22 : 0.22)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8 / v.k
-        ..strokeJoin = StrokeJoin.round,
-    );
 
     // Subtle elevation fill on countries available in the subscription.
     final availFill = Paint()
@@ -938,25 +924,13 @@ class _MapPainter extends CustomPainter {
   }
 
   void _label(Canvas canvas, Offset at, String text, Color color, Size size) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: labelStyle.copyWith(color: color),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final tp = _LabelCache.painter(text, labelStyle.copyWith(color: color));
     final o = Offset((at.dx - tp.width / 2).clamp(2, size.width - tp.width - 2), at.dy.clamp(2, size.height - tp.height - 2));
     tp.paint(canvas, o);
   }
 
   void _pill(Canvas canvas, Offset at, String text, Size size) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: labelStyle.copyWith(color: palette.text, fontSize: 10.5),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final tp = _LabelCache.painter(text, labelStyle.copyWith(color: palette.text, fontSize: 10.5));
     final w = tp.width + 12, h = tp.height + 6;
     final c = Offset(at.dx.clamp(w / 2 + 2, size.width - w / 2 - 2), at.dy.clamp(h / 2 + 2, size.height - h / 2 - 2));
     final rect = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: w, height: h), Radius.circular(h / 2));
@@ -973,11 +947,12 @@ class _MapPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MapPainter old) =>
-      old.routes != routes ||
-      old.active != active ||
-      old.chosen != chosen ||
+      !_sameRouteList(old.routes, routes) ||
+      old.active?.key != active?.key ||
+      old.chosen?.key != chosen?.key ||
       old.selectedCountry != selectedCountry ||
-      old.rtt != rtt ||
+      !_sameExits(old.availableExits, availableExits) ||
+      !_sameRtt(old.rtt, rtt) ||
       old.cam != cam ||
       old.flow != flow ||
       old.connectProgress != connectProgress ||
@@ -985,4 +960,105 @@ class _MapPainter extends CustomPainter {
       old.palette != palette ||
       old.home != home ||
       old.you != you;
+}
+
+bool _sameRouteList(List<MapRoute> a, List<MapRoute> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i].key != b[i].key || a[i].total != b[i].total) return false;
+  }
+  return true;
+}
+
+bool _sameExits(Set<String> a, Set<String> b) => a.length == b.length && a.containsAll(b);
+
+bool _sameRtt(Map<String, int> a, Map<String, int> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (final e in a.entries) {
+    if (b[e.key] != e.value) return false;
+  }
+  return true;
+}
+
+/// Cached land, ocean and grid for one camera, size and palette. Flow animation then only
+/// redraws routes, packets and labels on top.
+class _LandCache {
+  static ui.Picture? _pic;
+  static String? _key;
+
+  static ui.Picture picture(Size size, Rect cam, _View v, Palette palette, bool light) {
+    final key = '${size.width}x${size.height}|${cam.left},${cam.top},${cam.width},${cam.height}|${identityHashCode(palette)}|$light';
+    if (_pic != null && _key == key) return _pic!;
+    _pic?.dispose();
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    final world = _WorldPaths.instance;
+    final ocean = Paint()
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(0, size.height),
+        [
+          (light ? palette.blue : palette.glowBlue).withValues(alpha: light ? 0.06 : 0.16),
+          Colors.transparent,
+        ],
+      );
+    canvas.drawRect(Offset.zero & size, ocean);
+    canvas.save();
+    canvas.scale(v.k, v.k);
+    canvas.translate(-v.left, -v.top);
+    final gridPaint = Paint()
+      ..color = palette.text.withValues(alpha: light ? 0.045 : 0.04)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.7 / v.k;
+    for (var lon = -180.0; lon <= 180.0; lon += 30.0) {
+      canvas.drawLine(_proj(lon, 82), _proj(lon, -60), gridPaint);
+    }
+    for (var lat = -60.0; lat <= 75.0; lat += 15.0) {
+      final y = -_millerY(lat);
+      canvas.drawLine(Offset(-180, y), Offset(180, y), gridPaint);
+    }
+    canvas.drawPath(
+      world.allLand,
+      Paint()
+        ..color = palette.text.withValues(alpha: light ? 0.08 : 0.095)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      world.allLand,
+      Paint()
+        ..color = palette.text.withValues(alpha: light ? 0.22 : 0.22)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8 / v.k
+        ..strokeJoin = StrokeJoin.round,
+    );
+    canvas.restore();
+    _pic = rec.endRecording();
+    _key = key;
+    return _pic!;
+  }
+
+  static void clear() {
+    _pic?.dispose();
+    _pic = null;
+    _key = null;
+  }
+}
+
+class _LabelCache {
+  static final _painters = <String, TextPainter>{};
+
+  static TextPainter painter(String text, TextStyle style) {
+    final key = '$text|${style.color}|${style.fontSize}|${style.fontWeight}|${style.fontFamily}';
+    final hit = _painters[key];
+    if (hit != null) return hit;
+    if (_painters.length > 64) _painters.clear();
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _painters[key] = tp;
+    return tp;
+  }
 }
