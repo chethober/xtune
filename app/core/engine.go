@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -31,7 +32,8 @@ type Options struct {
 	Mode     string `json:"mode"`     // "tun" (the whole device) | "proxy" (local SOCKS/HTTP only)
 	Selected string `json:"selected"` // a config ID, or "" for Auto: the fastest working one
 	// Pool limits Auto to these configs, in priority order (the first is the fallback while health
-	// checks have not answered). Empty: every config the app can run.
+	// checks have not answered). Empty: the best configs the app can run, capped so Auto does not
+	// load every usable outbound at once.
 	Pool []string `json:"pool,omitempty"`
 	// Android hands its VpnService descriptor over; desktops create an interface of this name.
 	TunFd   int    `json:"tunFd,omitempty"`
@@ -235,8 +237,15 @@ func chosen(p *Profile, o Options) ([]protocols.ClientEntry, error) {
 	if len(out) == 0 {
 		return nil, errors.New("no config this app can run (check the Auto pool)")
 	}
+	if len(out) > autoPoolCap {
+		out = out[:autoPoolCap]
+	}
 	return out, nil
 }
+
+// autoPoolCap is how many configs Auto loads and probes at once. Each extra AmneziaWG or SSH
+// config keeps a local SOCKS server and, once dialed, a userspace tunnel.
+const autoPoolCap = 5
 
 func tagOf(c protocols.ClientEntry) string { return "proxy-" + c.ID }
 
@@ -574,26 +583,19 @@ var (
 // the device would see the server's network instead of its own.
 var lookupHosts = []string{"speed.cloudflare.com", "ipinfo.io"}
 
-// localEngine starts the in-process client for a non-Xray config behind a SOCKS port.
-func localEngine(c protocols.ClientEntry) (int, func(), error) {
-	var d Dialer
-	var stop func()
-	switch {
-	case c.SSH != nil:
-		s := c.SSH.Session(nil)
-		d, stop = s, s.Close
-	case c.AWG != nil:
-		a := c.AWG.Dialer()
-		d, stop = a, a.Close
-	default:
-		return 0, nil, fmt.Errorf("%s: not a local engine", c.ID)
-	}
-	srv, err := startSocks(d)
+// localEngine puts a non-Xray config behind a SOCKS port. The SSH session or AmneziaWG device
+// comes up on the first dial and is torn down after [localIdle] without traffic.
+func localEngine(c protocols.ClientEntry) (int, func(), *liveLocal, error) {
+	live, err := newLiveLocal(c)
 	if err != nil {
-		stop()
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	return srv.Port(), func() { srv.Close(); stop() }, nil
+	srv, err := startSocks(live)
+	if err != nil {
+		live.close()
+		return 0, nil, nil, err
+	}
+	return srv.Port(), func() { srv.Close(); live.close() }, live, nil
 }
 
 // serverHosts resolves the configs' server names, for the TUN mode's hosts table and routes.
@@ -706,6 +708,7 @@ func Start(p *Profile, o Options) error {
 	ports := map[string]int{}
 	extras := viaExtras(p, o, configs)
 	all := append(append([]protocols.ClientEntry{}, configs...), extras...)
+	var locals []*liveLocal
 	for i, c := range all {
 		if c.Engine == "xray" {
 			continue
@@ -718,13 +721,16 @@ func Start(p *Profile, o Options) error {
 				configs[i] = c
 			}
 		}
-		port, stop, err := localEngine(c)
+		port, stop, live, err := localEngine(c)
 		if err != nil {
 			return fail(err)
 		}
 		ports[c.ID] = port
 		closers = append(closers, stop)
+		locals = append(locals, live)
 	}
+	idleStop := startIdleReaper(locals)
+	closers = append(closers, idleStop)
 	var hosts map[string][]string
 	var bypass []netip.Addr
 	if o.Mode == "tun" {
@@ -879,6 +885,7 @@ func stopLocked() {
 		c()
 	}
 	engine.closers, engine.profile, engine.configs = nil, nil, nil
+	debug.FreeOSMemory()
 }
 
 // OutboundState is one config's health as the balancer sees it.

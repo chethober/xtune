@@ -111,6 +111,8 @@ class ConfigListSection extends StatelessWidget {
     required this.onFilterChanged,
     required this.onClearCountry,
     required this.onFocusConfig,
+    this.rows,
+    this.showRows = true,
   });
 
   final AppState state;
@@ -119,13 +121,15 @@ class ConfigListSection extends StatelessWidget {
   final ValueChanged<int> onFilterChanged;
   final VoidCallback onClearCountry;
   final ValueChanged<String> onFocusConfig;
+  final List<ConfigRowData>? rows;
+  final bool showRows;
 
   @override
   Widget build(BuildContext context) {
     final s = state;
     final sub = s.sub;
     if (sub == null) return const SizedBox.shrink();
-    final rows = buildConfigRows(s, filter: filter, countryFilter: countryFilter);
+    final rows = this.rows ?? buildConfigRows(s, filter: filter, countryFilter: countryFilter);
     final hiddenCount = sub.allConfigs.where((c) => c.hidden).length;
 
     return Column(
@@ -187,39 +191,44 @@ class ConfigListSection extends StatelessWidget {
           onSelect: onFilterChanged,
         ),
         const SizedBox(height: Space.s),
-        for (final r in rows)
-          Padding(
-            key: ValueKey(r.c.id),
-            padding: const EdgeInsets.only(top: Space.s),
-            child: ConfigRowCard(
-              title: r.c.star ? '★ ${r.c.name}' : r.c.name,
-              meta: switch (r.state) {
-                'testing' => '${r.c.label} · ${T.s('speedTesting')}',
-                'ext' => '${r.c.label} · ${T.s('runsElsewhere')}',
-                'bad' => '${r.c.label} · ${T.s('blockedHere')}',
-                _ => r.c.label,
-              },
-              trailing: switch (r.state) {
-                'testing' => '…',
-                'ext' => T.s('openInApp'),
-                'bad' => '—',
-                _ => r.ms == null ? '' : '${r.ms} ms',
-              },
-              engine: r.c.engineLabel,
-              dot: X.status(r.state),
-              selected: s.settings.selected == r.c.id,
-              active: s.connected && s.activeConfig?.id == r.c.id,
-              onTap: () {
-                if (twoPane(context)) onFocusConfig(r.c.id);
-                r.c.handoff ? handoffConfig(context, r.c) : s.select(r.c.id);
-              },
-              onLongPress: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
-              onMore: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
-            ),
-          ),
+        if (showRows)
+          for (final r in rows) configRowCard(context, s, r, onFocusConfig: onFocusConfig),
       ],
     );
   }
+}
+
+/// One config row, used both in the eager column and in the home page's lazy list.
+Widget configRowCard(BuildContext context, AppState s, ConfigRowData r, {required ValueChanged<String> onFocusConfig}) {
+  return Padding(
+    key: ValueKey(r.c.id),
+    padding: const EdgeInsets.only(top: Space.s),
+    child: ConfigRowCard(
+      title: r.c.star ? '★ ${r.c.name}' : r.c.name,
+      meta: switch (r.state) {
+        'testing' => '${r.c.label} · ${T.s('speedTesting')}',
+        'ext' => '${r.c.label} · ${T.s('runsElsewhere')}',
+        'bad' => '${r.c.label} · ${T.s('blockedHere')}',
+        _ => r.c.label,
+      },
+      trailing: switch (r.state) {
+        'testing' => '…',
+        'ext' => T.s('openInApp'),
+        'bad' => '—',
+        _ => r.ms == null ? '' : '${r.ms} ms',
+      },
+      engine: r.c.engineLabel,
+      dot: X.status(r.state),
+      selected: s.settings.selected == r.c.id,
+      active: s.connected && s.activeConfig?.id == r.c.id,
+      onTap: () {
+        if (twoPane(context)) onFocusConfig(r.c.id);
+        r.c.handoff ? handoffConfig(context, r.c) : s.select(r.c.id);
+      },
+      onLongPress: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
+      onMore: () => twoPane(context) ? onFocusConfig(r.c.id) : showConfigDetails(context, r.c),
+    ),
+  );
 }
 
 class ConfigRowCard extends StatelessWidget {
@@ -254,9 +263,10 @@ class ConfigRowCard extends StatelessWidget {
         child: AnimatedContainer(
           duration: Motion.normal,
           child: Glass(
+            blur: false,
             radius: Radii.l,
             padding: const EdgeInsets.symmetric(horizontal: Space.l, vertical: Space.m),
-            color: highlighted ? X.accent.withValues(alpha: selected ? 0.14 : 0.08) : null,
+            color: highlighted ? X.accent.withValues(alpha: selected ? 0.14 : 0.08) : X.glassStrong,
             border: highlighted ? X.accent.withValues(alpha: selected ? 0.5 : 0.3) : null,
             onTap: onTap,
             child: Row(

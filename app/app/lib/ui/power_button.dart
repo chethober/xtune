@@ -17,15 +17,31 @@ class PowerButton extends StatefulWidget {
   State<PowerButton> createState() => _PowerButtonState();
 }
 
-class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin {
+class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
   late final _breath = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
   late final _press = AnimationController(vsync: this, duration: Motion.fast, lowerBound: 0, upperBound: 1);
   late final _ripple = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  bool _foreground = true;
+  bool _tickers = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _sync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    _sync();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickers = TickerMode.valuesOf(context).enabled;
     _sync();
   }
 
@@ -38,17 +54,19 @@ class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin
   }
 
   void _sync() {
-    widget.busy ? _spin.repeat() : _spin.stop();
-    if (widget.on && !widget.busy) {
+    final live = _foreground && _tickers;
+    live && widget.busy ? _spin.repeat() : _spin.stop();
+    if (live && widget.on && !widget.busy) {
       if (!_breath.isAnimating) _breath.repeat(reverse: true);
     } else {
       _breath.stop();
-      _breath.value = 0;
+      if (!widget.on || widget.busy) _breath.value = 0;
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _spin.dispose();
     _breath.dispose();
     _press.dispose();
@@ -138,8 +156,8 @@ class _PowerButtonState extends State<PowerButton> with TickerProviderStateMixin
                               boxShadow: on
                                   ? [
                                       BoxShadow(
-                                        color: X.accent.withValues(alpha: 0.25 + 0.2 * breath),
-                                        blurRadius: 30 + 20 * breath,
+                                        color: X.accent.withValues(alpha: 0.35),
+                                        blurRadius: 32,
                                       ),
                                     ]
                                   : null,

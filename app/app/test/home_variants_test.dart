@@ -76,13 +76,18 @@ void main() {
     expect(find.text('Auto'), findsNWidgets(2), reason: 'dashboard target and Auto chip');
     expect(stripText('DE'), findsOneWidget);
 
-    // 4. Vertical list of all available configs below the country strip
-    expect(find.byType(ConfigRowCard), findsNWidgets(5));
+    // 4. Vertical list of all available configs below the country strip. The list is lazy, so
+    // off-screen rows are reached by scrolling.
+    expect(find.byType(ConfigRowCard), findsWidgets);
     expect(find.text('🇩🇪 XHTTP'), findsOneWidget);
+    final homeList = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
+    await t.scrollUntilVisible(find.text('🇫🇷 Hysteria2'), 200, scrollable: homeList);
     expect(find.text('🇫🇷 Hysteria2'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('no flag here'), 200, scrollable: homeList);
     expect(find.text('no flag here'), findsOneWidget);
 
     // Tapping DE in CountryStrip selects its best config AND filters the list below
+    await t.scrollUntilVisible(stripText('DE'), -200, scrollable: homeList);
     await t.tap(stripText('DE'));
     await settle(t);
     expect(s.settings.selected, 'b', reason: 'DE is the XHTTP config');
@@ -98,12 +103,16 @@ void main() {
     expect(t.takeException(), isNull, reason: 'the filtered configs header should fit on a phone');
 
     // Tapping Auto resets selection to Auto and restores all configs
+    await t.ensureVisible(stripText('Auto'));
     await t.tap(stripText('Auto'));
     await settle(t);
     expect(s.settings.selected, isNull);
-    expect(find.byType(ConfigRowCard), findsNWidgets(5));
+    expect(find.byType(ConfigRowCard), findsWidgets);
+    await t.scrollUntilVisible(find.text('🇫🇷 Hysteria2'), 200, scrollable: homeList);
     expect(find.text('🇫🇷 Hysteria2'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('no flag here'), 200, scrollable: homeList);
     expect(find.text('no flag here'), findsOneWidget);
+    await t.scrollUntilVisible(stripText('Auto'), -200, scrollable: homeList);
     expect(find.text('Auto'), findsNWidgets(2));
 
     // Long-pressing a config opens its details sheet

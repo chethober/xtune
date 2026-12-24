@@ -12,6 +12,29 @@ import 'models.dart';
 import 'store.dart';
 import '../ui/i18n.dart';
 
+/// How often the app asks the core for connection status while it is in the foreground.
+const statusPollInterval = Duration(seconds: 2);
+
+/// Deep equality for JSON-like maps and lists (status, check results, …).
+bool jsonEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final k in a.keys) {
+      if (!b.containsKey(k) || !jsonEquals(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!jsonEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
 /// Everything the screens show and do.
 class AppState extends ChangeNotifier {
   AppState(this.core);
@@ -29,6 +52,7 @@ class AppState extends ChangeNotifier {
   bool busy = false;
   String? error;
   Timer? _poll;
+  bool _foreground = true;
 
   // the on-device check
   Map<String, dynamic>? check; // {id, done, results}
@@ -106,7 +130,7 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
       await _syncLang();
     }
-    _poll = Timer.periodic(const Duration(seconds: 1), (_) => refreshStatus());
+    _startPoll();
     _maintain = Timer.periodic(const Duration(minutes: 10), (_) => _maintenance());
     if (settings.autoConnectLaunch && !connected && sub != null) unawaited(connect());
     if (!Platform.isAndroid) {
@@ -157,6 +181,29 @@ class AppState extends ChangeNotifier {
     _personalPoll?.cancel();
     _maintain?.cancel();
     super.dispose();
+  }
+
+  /// Pause status and check polling while the app is hidden; resume and refresh on return.
+  void setForeground(bool on) {
+    if (_foreground == on) return;
+    _foreground = on;
+    if (on) {
+      _startPoll();
+      unawaited(refreshStatus());
+      if (check != null && check!['done'] != true) _listenCheck();
+      if (personalRunning) _listenPersonal();
+    } else {
+      _poll?.cancel();
+      _poll = null;
+      _checkPoll?.cancel();
+      _personalPoll?.cancel();
+    }
+  }
+
+  void _startPoll() {
+    _poll?.cancel();
+    if (!_foreground) return;
+    _poll = Timer.periodic(statusPollInterval, (_) => refreshStatus());
   }
 
   Future<void> _save() async {
@@ -284,19 +331,26 @@ class AppState extends ChangeNotifier {
   Future<void> refreshStatus() async {
     try {
       final s = await core.call('vpn.status');
-      status = Map<String, dynamic>.from(s as Map);
+      final next = Map<String, dynamic>.from(s as Map);
+      final statusChanged = !jsonEquals(status, next);
+      status = next;
       _countTraffic();
       // the notification's Next config switched: keep that choice for the next connect
       final sel = (status['selRev'] as num?)?.toInt() ?? 0;
+      var selectedChanged = false;
       if (_selRev >= 0 && sel != _selRev && connected) {
         final id = status['selected'] as String? ?? '';
         settings.selected = id.isEmpty ? null : id;
+        selectedChanged = true;
         unawaited(_save());
       }
       _selRev = sel;
+      var pausedChanged = false;
       if (Platform.isAndroid) {
         try {
-          pausedUntil = connected ? 0 : ((await (core as AndroidCore).native('paused')) as num?)?.toInt() ?? 0;
+          final paused = connected ? 0 : ((await (core as AndroidCore).native('paused')) as num?)?.toInt() ?? 0;
+          pausedChanged = paused != pausedUntil;
+          pausedUntil = paused;
         } catch (_) {}
       }
       final rev = (status['profileRev'] as num?)?.toInt() ?? 0;
@@ -304,7 +358,7 @@ class AppState extends ChangeNotifier {
         _profileRev = rev;
         unawaited(_adoptProfile());
       }
-      notifyListeners();
+      if (statusChanged || selectedChanged || pausedChanged) notifyListeners();
     } catch (_) {}
   }
 
@@ -477,12 +531,18 @@ class AppState extends ChangeNotifier {
     check = Map<String, dynamic>.from(j as Map);
     checkSubId = s.id;
     notifyListeners();
+    _listenCheck();
+  }
+
+  void _listenCheck() {
     _checkPoll?.cancel();
+    if (!_foreground || check == null) return;
     _checkPoll = Timer.periodic(const Duration(milliseconds: 700), (_) async {
       try {
         final v = Map<String, dynamic>.from(await core.call('probe.status', {'id': check!['id']}) as Map);
+        final changed = !jsonEquals(check, v);
         check = v;
-        notifyListeners();
+        if (changed) notifyListeners();
         if (v['done'] == true) {
           _checkPoll?.cancel();
           if (settings.shareResults) await sendReport();
@@ -585,25 +645,33 @@ class AppState extends ChangeNotifier {
       });
       personal = Map<String, dynamic>.from(j as Map);
       notifyListeners();
-      _personalPoll?.cancel();
-      _personalPoll = Timer.periodic(const Duration(milliseconds: 700), (_) async {
-        try {
-          final v = Map<String, dynamic>.from(await core.call('probe.status', {'id': personal!['id']}) as Map);
-          personal = v;
-          notifyListeners();
-          if (v['done'] == true) {
-            _personalPoll?.cancel();
-            await _sendPersonal(s, v);
-          }
-        } catch (_) {
-          _personalPoll?.cancel();
-        }
-      });
+      _listenPersonal();
     } catch (e) {
       personal = null;
       personalMessage = '$e';
       notifyListeners();
     }
+  }
+
+  void _listenPersonal() {
+    _personalPoll?.cancel();
+    if (!_foreground || personal?['id'] == null) return;
+    final s = sub;
+    if (s == null) return;
+    _personalPoll = Timer.periodic(const Duration(milliseconds: 700), (_) async {
+      try {
+        final v = Map<String, dynamic>.from(await core.call('probe.status', {'id': personal!['id']}) as Map);
+        final changed = !jsonEquals(personal, v);
+        personal = v;
+        if (changed) notifyListeners();
+        if (v['done'] == true) {
+          _personalPoll?.cancel();
+          await _sendPersonal(s, v);
+        }
+      } catch (_) {
+        _personalPoll?.cancel();
+      }
+    });
   }
 
   Future<void> stopPersonalTune() async {

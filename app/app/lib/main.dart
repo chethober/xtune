@@ -74,7 +74,26 @@ void applyLook(AppState state, {bool rebuild = true}) {
 /// Gives the screens the app state.
 class AppScope extends InheritedNotifier<AppState> {
   const AppScope({super.key, required AppState state, required super.child}) : super(notifier: state);
-  static AppState of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
+
+  /// The app state. Hidden tabs skip the subscription so they do not rebuild on every poll.
+  /// [listen] false reads the state without rebuilding when it changes.
+  static AppState of(BuildContext context, {bool listen = true}) {
+    if (!listen) return context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
+    final tab = context.dependOnInheritedWidgetOfExactType<TabActive>();
+    final scope = tab == null || tab.active
+        ? context.dependOnInheritedWidgetOfExactType<AppScope>()!
+        : context.getInheritedWidgetOfExactType<AppScope>()!;
+    return scope.notifier!;
+  }
+}
+
+/// Whether the surrounding shell tab is the one on screen.
+class TabActive extends InheritedWidget {
+  const TabActive({super.key, required this.active, required super.child});
+  final bool active;
+
+  @override
+  bool updateShouldNotify(TabActive old) => active != old.active;
 }
 
 class XtuneApp extends StatefulWidget {
@@ -86,13 +105,31 @@ class XtuneApp extends StatefulWidget {
 }
 
 class _XtuneAppState extends State<XtuneApp> {
-  // added before the builder below listens, so the new look is in place when it rebuilds
-  void _changed() => applyLook(widget.state);
+  late bool _onboarded;
+  late bool _empty;
+  String? _themeKey;
+
+  // Theme and language live in statics, so a look change rebuilds this root; other state
+  // updates stay inside the screens that display them.
+  void _changed() {
+    applyLook(widget.state);
+    final onboarded = widget.state.settings.onboarded;
+    final empty = widget.state.subs.isEmpty;
+    final themeKey = '${widget.state.settings.theme}|${widget.state.settings.accent}|${widget.state.settings.lang}';
+    if (onboarded == _onboarded && empty == _empty && themeKey == _themeKey) return;
+    _onboarded = onboarded;
+    _empty = empty;
+    _themeKey = themeKey;
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
     applyLook(widget.state, rebuild: false);
+    _onboarded = widget.state.settings.onboarded;
+    _empty = widget.state.subs.isEmpty;
+    _themeKey = '${widget.state.settings.theme}|${widget.state.settings.accent}|${widget.state.settings.lang}';
     widget.state.addListener(_changed);
   }
 
@@ -105,21 +142,16 @@ class _XtuneAppState extends State<XtuneApp> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
+    applyLook(state, rebuild: false);
     return AppScope(
       state: state,
-      child: ListenableBuilder(
-        listenable: state,
-        builder: (context, _) {
-          applyLook(state, rebuild: false);
-          return MaterialApp(
-            title: 'xtune',
-            debugShowCheckedModeBanner: false,
-            theme: appTheme(),
-            builder: (context, child) => Directionality(textDirection: T.rtl ? TextDirection.rtl : TextDirection.ltr, child: child!),
-            // the first run shows the guide; the app lock, when on, covers everything
-            home: !state.settings.onboarded && state.subs.isEmpty ? const Onboarding() : const LockGate(scope: 'app', child: Shell()),
-          );
-        },
+      child: MaterialApp(
+        title: 'xtune',
+        debugShowCheckedModeBanner: false,
+        theme: appTheme(),
+        builder: (context, child) => Directionality(textDirection: T.rtl ? TextDirection.rtl : TextDirection.ltr, child: child!),
+        // the first run shows the guide; the app lock, when on, covers everything
+        home: !_onboarded && _empty ? const Onboarding() : const LockGate(scope: 'app', child: Shell()),
       ),
     );
   }
@@ -160,7 +192,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (link.startsWith('xtune://connect')) {
       // the notification Android's background limits leave: connect now, from the foreground
       go(0);
-      final s = AppScope.of(context);
+      final s = AppScope.of(context, listen: false);
       if (!s.connected && !s.busy) await s.connect();
       return;
     }
@@ -174,11 +206,22 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   @override
-  void didChangePlatformBrightness() => AppScope.of(context).themeChanged(); // "system" theme follows it
+  void didChangePlatformBrightness() => AppScope.of(context, listen: false).themeChanged(); // "system" theme follows it
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     Lock.lifecycle(s);
+    final state = AppScope.of(context, listen: false);
+    switch (s) {
+      case AppLifecycleState.resumed:
+      case AppLifecycleState.inactive:
+        // inactive: a dialog or the notification shade; the window is still in use
+        state.setForeground(true);
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        state.setForeground(false);
+    }
     if (s == AppLifecycleState.detached && !Platform.isAndroid) {
       final core = CoreClient.instance;
       if (core is DesktopCore) core.shutdown();
@@ -199,11 +242,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     // centred column, or on wide windows a column with a side pane beside it
     final body = IndexedStack(
       index: index,
-      children: const [
-        HomeScreen(),
-        CheckScreen(),
-        LockGate(scope: 'manage', child: ManageScreen()),
-        SettingsScreen(),
+      children: [
+        TabActive(active: index == 0, child: TickerMode(enabled: index == 0, child: const HomeScreen())),
+        TabActive(active: index == 1, child: TickerMode(enabled: index == 1, child: const CheckScreen())),
+        TabActive(active: index == 2, child: TickerMode(enabled: index == 2, child: const LockGate(scope: 'manage', child: ManageScreen()))),
+        TabActive(active: index == 3, child: TickerMode(enabled: index == 3, child: const SettingsScreen())),
       ],
     );
     return Scaffold(

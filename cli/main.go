@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,6 +134,8 @@ Connection flags (conn):
 `
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(256 << 20)
 	netinfo.UserAgent = "xtune/" + version
 	if len(os.Args) < 2 {
 		if remote.Installed() {
