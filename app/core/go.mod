@@ -7,7 +7,8 @@ require (
 	github.com/xtls/xray-core v1.260327.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
+	google.golang.org/protobuf v1.36.11
 )
 
 require (
@@ -55,7 +56,6 @@ require (
 	golang.zx2c4.com/wireguard v0.0.0-20250521234502-f333402bd9cb // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260401024825-9d38bb4040a9 // indirect
 	google.golang.org/grpc v1.80.0 // indirect
-	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gvisor.dev/gvisor v0.0.0-20260714230145-bb6c612debdd // indirect
 	lukechampine.com/blake3 v1.4.1 // indirect
